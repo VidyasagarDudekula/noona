@@ -1,4 +1,4 @@
-"""Opt-in protocol/restart test with tiny CPU-only jobs and synthetic telemetry."""
+"""Opt-in protocol/restart test with tiny CPU-only jobs in isolated state."""
 import json
 import os
 from pathlib import Path

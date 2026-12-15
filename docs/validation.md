@@ -33,3 +33,7 @@ Deployment checks:
 No end-to-end GPU workload or throughput comparison was run during deployment,
 because preserving existing training takes priority. Real job-service execution
 was validated with CPU-only workloads, and GPU telemetry was checked read-only.
+
+GitHub CI also passed the portable suite on Python 3.10, 3.12 and 3.13:
+[initial validation run](https://github.com/VidyasagarDudekula/gpuq/actions/runs/49608215587).
+The four local systemd tests are intentionally skipped on hosted CI.
