@@ -1,0 +1,251 @@
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import time
+import uuid
+
+from . import __version__
+from .policy import ACTIVE, TERMINAL
+
+GUIDE = """GPUQ agent contract (same Linux account, any repository)
+1. Use gpuq submit or gpuq run for GPU work and substantial CPU/RAM work.
+2. Declare total peak CPU+GPU GiB (--gb), CPU cores (--cpus), GPU share estimate
+   (--gpu-share 1..100), or --cpu-only. The share is an admission hint, not a GPU quota.
+3. Use --exclusive (host isolation) for bandwidth or timing measurements.
+   --isolation gpu allows CPU jobs alongside it; shared permits co-runners.
+4. Supply --project, --owner, --session so results route to the right consumer.
+5. Use --max-min when a hard deadline is acceptable. Unlimited jobs are allowed,
+   but cannot backfill ahead of a reserved job. Timeouts kill the whole job cgroup.
+6. Save the immutable job ID. Use wait ID or filtered events, not repeated model turns.
+   events --project P --owner O --session S --after CURSOR --follow is durable JSONL.
+   Save seq after handling an event; replay is at least once. Deduplicate by seq.
+7. Jobs survive client disconnect/daemon restart. Ctrl-C detaches; cancel ID stops.
+   Do not cancel another owner's work. A failed command is never retried automatically.
+8. --after ID runs only after success. --key KEY deduplicates an identical submission.
+9. Check measurement_valid and interference in the receipt before using timings.
+   Exit 78 means the command succeeded but an exclusive measurement was tainted.
+These are resource/lifecycle rules. The queue does not judge workload content.
+A waiting CLI can signal completion to its caller; waking a chat needs host support.
+"""
+
+
+def rpc(home, request):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(40)
+        client.connect(str(Path(home) / "queue.sock"))
+        client.sendall(json.dumps(request).encode() + b"\n")
+        with client.makefile("rb") as stream:
+            response = json.loads(stream.readline())
+    if not response["ok"]:
+        raise ValueError(response["error"])
+    return response["data"]
+
+
+def read_rpc(home, request):
+    # Read-only waits reconnect across a daemon restart without resubmitting work.
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            return rpc(home, request)
+        except (OSError, json.JSONDecodeError):
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+
+
+def exit_status(job):
+    code = job["exit_code"]
+    if code == 0 and not job["measurement_valid"]:
+        return 78
+    if code is None:
+        return 125
+    return min(255, 128 - code if code < 0 else code)
+
+
+def pump_log(home, identifier, offset):
+    path = Path(home) / "jobs" / identifier / "output.log"
+    try:
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            while chunk := stream.read(65536):
+                sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            return stream.tell()
+    except FileNotFoundError:
+        return offset
+
+
+def wait_job(home, identifier, stream=False, json_output=False):
+    job = read_rpc(home, dict(op="get", id=identifier))
+    identifier = job["id"]
+    offset = 0
+    while job["state"] not in TERMINAL:
+        if stream:
+            offset = pump_log(home, identifier, offset)
+        job = read_rpc(home, dict(op="wait", id=identifier, timeout=1 if stream else 25))
+    if stream:
+        pump_log(home, identifier, offset)
+    if json_output:
+        print(json.dumps(job))
+    else:
+        print(f"[gpuq] DONE {job['name']} id={identifier} state={job['state']} "
+              f"exit={job['exit_code']} measurement_valid={job['measurement_valid']} "
+              f"reason={job['reason']}", file=sys.stderr if stream else sys.stdout)
+    return exit_status(job)
+
+
+def parser():
+    root = argparse.ArgumentParser(description="Deterministic single-host GPU/CPU job queue")
+    root.add_argument("--version", action="version", version=__version__)
+    root.add_argument("--home", default=os.environ.get("GPUQ_HOME", str(Path.home() / ".local/state/gpuq")))
+    sub = root.add_subparsers(dest="action")
+    for name in ("submit", "run"):
+        p = sub.add_parser(name)
+        p.add_argument("--name", default="job")
+        p.add_argument("--owner", default=os.environ.get("GPUQ_OWNER", os.environ.get("USER", "local")))
+        p.add_argument("--session", default=os.environ.get("GPUQ_SESSION", ""))
+        p.add_argument("--project", default=os.environ.get("GPUQ_PROJECT", str(Path.cwd())))
+        p.add_argument("--gb", type=float, default=12, help="peak total CPU+GPU memory in GiB")
+        p.add_argument("--cpus", type=float, default=4)
+        p.add_argument("--gpu-share", type=float, default=50)
+        p.add_argument("--cpu-only", action="store_true")
+        p.add_argument("--max-min", type=float, default=0, help="hard runtime limit; 0 is unlimited")
+        p.add_argument("--isolation", choices=["shared", "gpu", "host"], default="shared")
+        p.add_argument("--exclusive", action="store_true", help="alias for host isolation")
+        p.add_argument("--after", action="append", default=[], metavar="JOB_ID")
+        p.add_argument("--key", help="idempotency key for retrying this exact submission")
+        p.add_argument("--json", action="store_true")
+        p.add_argument("command", nargs=argparse.REMAINDER)
+    for name in ("status", "history", "log", "doctor"):
+        p = sub.add_parser(name)
+        p.add_argument("--json", action="store_true")
+        if name in ("history", "log"):
+            p.add_argument("limit", type=int, nargs="?", default=20)
+    p = sub.add_parser("wait")
+    p.add_argument("ids", nargs="+")
+    p.add_argument("--json", action="store_true")
+    for name in ("cancel", "explain"):
+        p = sub.add_parser(name)
+        p.add_argument("id")
+    p = sub.add_parser("logs")
+    p.add_argument("id")
+    p.add_argument("--follow", action="store_true")
+    p = sub.add_parser("events")
+    for flag in ("owner", "session", "project", "job-id"):
+        p.add_argument("--" + flag)
+    p.add_argument("--after", type=int, default=0)
+    p.add_argument("--follow", action="store_true")
+    p.add_argument("--once-terminal", action="store_true")
+    for name in ("pause", "resume", "guide", "daemon", "install"):
+        sub.add_parser(name)
+    p = sub.add_parser("worker", help=argparse.SUPPRESS)
+    p.add_argument("id")
+    return root
+
+
+def main(argv=None):
+    p = parser()
+    args = p.parse_args(argv)
+    home = str(Path(args.home).expanduser().resolve())
+    try:
+        if args.action is None:
+            p.print_help()
+            return 0
+        if args.action == "guide":
+            print(GUIDE)
+            return 0
+        if args.action == "daemon":
+            from .daemon import serve
+            serve(home)
+            return 0
+        if args.action == "worker":
+            from .worker import run
+            return run(home, args.id)
+        if args.action == "install":
+            from .install import install
+            install(home)
+            return 0
+        if args.action in ("submit", "run"):
+            command = args.command[1:] if args.command[:1] == ["--"] else args.command
+            if not command:
+                p.error("provide a command after --")
+            request = dict(op="submit", name=args.name, owner=args.owner, session=args.session,
+                           project=args.project, cwd=str(Path.cwd()), argv=command, env=dict(os.environ),
+                           gb=args.gb, cpus=args.cpus, gpu=0 if args.cpu_only else args.gpu_share,
+                           isolation="host" if args.exclusive else args.isolation,
+                           max_seconds=args.max_min * 60, after=args.after, key=args.key or uuid.uuid4().hex)
+            job = rpc(home, request)
+            if args.action == "submit":
+                print(json.dumps(job) if args.json else job["id"])
+                return 0
+            print(f"[gpuq] submitted {job['id']} ({job['name']}); Ctrl-C detaches", file=sys.stderr)
+            return wait_job(home, job["id"], stream=not args.json, json_output=args.json)
+        if args.action == "wait":
+            code = 0
+            for identifier in args.ids:
+                current = wait_job(home, identifier, json_output=args.json)
+                code = code or current
+            return code
+        if args.action in ("explain", "cancel"):
+            print(json.dumps(rpc(home, dict(op="get" if args.action == "explain" else "cancel", id=args.id)), indent=2))
+            return 0
+        if args.action == "logs":
+            job = read_rpc(home, dict(op="get", id=args.id))
+            offset = 0
+            while True:
+                offset = pump_log(home, job["id"], offset)
+                if not args.follow or job["state"] in TERMINAL:
+                    break
+                job = read_rpc(home, dict(op="wait", id=job["id"], timeout=1))
+            return 0
+        if args.action in ("pause", "resume"):
+            print(json.dumps(rpc(home, dict(op=args.action))))
+            return 0
+        if args.action == "events":
+            cursor = args.after
+            while True:
+                events = read_rpc(home, dict(op="events", after=cursor, owner=args.owner,
+                                  session=args.session, project=args.project, job_id=args.job_id,
+                                  timeout=25 if args.follow or args.once_terminal else 0))
+                for event in events:
+                    print(json.dumps(event), flush=True)
+                    cursor = event["seq"]
+                    if args.once_terminal and event["terminal"]:
+                        return 0
+                if not args.follow and not args.once_terminal and len(events) < 256:
+                    return 0
+        status = rpc(home, dict(op="status", history=args.action in ("history", "log"),
+                                limit=getattr(args, "limit", 20)))
+        if args.json:
+            print(json.dumps(status, indent=2))
+        elif args.action == "doctor":
+            print(json.dumps({k: v for k, v in status.items() if k != "jobs"}, indent=2))
+        else:
+            terminal = args.action in ("history", "log")
+            jobs = [j for j in status["jobs"] if (j["state"] in TERMINAL) == terminal]
+            if terminal:
+                jobs = jobs[-max(1, args.limit):]
+            print(f"{'ID':12} {'STATE':10} {'GiB':>6} {'CPU':>5} {'GPU':>5} {'MODE':6} NAME / PROJECT / OWNER")
+            for j in jobs:
+                print(f"{j['id'][:12]} {j['state']:10} {j['gb']:6g} {j['cpus']:5g} {j['gpu']:5g} "
+                      f"{j['isolation']:6} {j['name']} / {j['project']} / {j['owner']}")
+                if j["state"] == "queued":
+                    print(f"  {j['reason']}")
+            if not jobs:
+                print("(none)")
+            if status["legacy"]:
+                print(f"Legacy queue: {len(status['legacy'])} live tickets; new admissions held.")
+            if status["paused"]:
+                print("Admissions paused.")
+            if status["error"]:
+                print(f"Admission held: {status['error']}")
+        return 0
+    except KeyboardInterrupt:
+        print("\n[gpuq] detached; submitted jobs continue. Use gpuq cancel ID to stop one.", file=sys.stderr)
+        return 130
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        print(f"gpuq: {exc}", file=sys.stderr)
+        return 2

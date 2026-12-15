@@ -1,0 +1,119 @@
+# Scheduling and lifecycle design
+
+## Resource vector and admission
+
+Each job requests `(peak GiB, CPU equivalents, GPU share units)` and an isolation
+scope. Capacity uses total host RAM minus a reserve, online CPUs minus a reserve,
+and 100 GPU units. Admission must satisfy both the declared capacity vector and
+current available memory:
+
+```
+new_peak + sum(max(0, active_peak - active_cgroup_memory))
+    <= MemAvailable - host_reserve
+```
+
+The second check accounts for admitted jobs that have not allocated yet. It is
+conservative; cgroup accounting and `/proc/meminfo` are not identical, especially
+for GPU allocations. Declared peaks remain the principal reservation contract.
+
+Spark CPU and GPU share DRAM. A memory-bandwidth benchmark can be disturbed by
+CPU-only work, which is why host isolation is separate from GPU isolation.
+[NVIDIA DGX Spark optimization guide](https://docs.nvidia.com/dgx/dgx-spark-porting-guide/1.0.0/optimization.html).
+
+## Selection
+
+1. Dependencies must have succeeded. A failed/cancelled/lost dependency skips its
+   dependents without executing them.
+2. Rank eligible jobs by their project's current dominant share (maximum of its
+   RAM, CPU and GPU fractions), then submission time. Aged jobs precede this
+   ranking in FIFO order. This is inspired by dominant resource fairness, but is
+   not the full DRF algorithm or a guarantee of historical service fairness.
+3. Hold the selected head while resources are unavailable. New arrivals cannot
+   continually replace it.
+4. For a shared head, simulate release at running jobs' enforced deadlines plus
+   cleanup allowance, using monotonic time so wall-clock corrections cannot extend
+   a backfill window. A fitting, bounded shared job may backfill only when its
+   entire limit plus cleanup fits before the head's reserved start. Unknown
+   runtimes provide no release prediction. This deliberately favors predictable
+   reservations over speculative utilization.
+5. An exclusive head drains conflicting queued execution; later jobs are not
+   backfilled around it. Host scope excludes every queue job. GPU scope excludes
+   GPU jobs but permits CPU-only jobs after the exclusive job starts.
+6. Recheck actual memory, unmanaged GPU activity, legacy tickets and quiet-window
+   requirements immediately before launch. External blockers do not license
+   bypassing the reserved head.
+
+The backfill constraint follows the same central idea described by
+[Slurm's scheduling documentation](https://slurm.schedmd.com/sched_config.html):
+fill idle capacity without delaying reserved higher-priority work. This small
+scheduler is not Slurm and does not implement Slurm's full policy or guarantees.
+For the underlying resource-fairness motivation, see the original
+[Dominant Resource Fairness paper](https://www.usenix.org/conference/nsdi11/dominant-resource-fairness-fair-allocation-multiple-resource-types).
+
+There is no preemption or automatic retry. Arbitrary commands may have side
+effects, and neither safe replay nor checkpointing can be inferred by a queue.
+Submission content is never scored, approved or classified.
+
+## State machine
+
+```
+queued -> starting -> running -> succeeded | failed
+   |          |          |
+   |          +----------+----> lost
+   |                     |
+   +-> cancelled         +-> stopping -> cancelled
+   +-> skipped (dependency failure)
+```
+
+The daemon commits launch intent before starting a uniquely named systemd unit.
+If launch returns an uncertain result, it queries that unit; it never launches a
+second copy. Job workers are sibling services, not children of the daemon's
+service cgroup. Receipt reconciliation stops the unit and verifies its cgroup is
+empty before freeing reservations, including descendants that called `setsid`.
+A boot ID distinguishes reboot recovery from daemon recovery.
+
+The worker captures output with a bounded file, writes an atomic receipt, and
+leaves the unit observable until the daemon reaps it. Runtime limits and cgroup
+cleanup also apply if the daemon is unavailable. If no trustworthy receipt
+exists, the job is failed/lost rather than guessed successful. An exclusive job
+that crosses a daemon restart is tainted because monitoring had a gap.
+
+Resource controls are the standard systemd mechanisms:
+[CPUQuota, MemoryMax and MemorySwapMax](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html),
+[RuntimeMaxSec](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html),
+and [KillMode=control-group](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html).
+Their accounting/isolation limits still apply; this is not a hardware GPU partition.
+
+## Configuration
+
+Create `~/.local/state/gpuq/config.json` with only the keys to override:
+
+```json
+{
+  "reserve_gb": 12,
+  "reserve_cpus": 2,
+  "max_jobs": 4,
+  "quiet_seconds": 60,
+  "aging_seconds": 300,
+  "cleanup_seconds": 15,
+  "poll_seconds": 2,
+  "log_mb": 32,
+  "host_idle_percent": 10
+}
+```
+
+Restart `systemctl --user restart gpuq.service`. Running jobs keep their existing
+limits. New admissions use the new capacity and policy. The cleanup allowance
+must be at least 15 seconds to cover systemd's 10-second stop grace. Numeric
+settings must be finite and nonnegative; capacity must remain positive.
+`host_idle_percent` is a coarse whole-host CPU threshold, not a DRAM bandwidth
+measurement. Changing quiet-window settings changes measurement quality, not
+which commands are allowed.
+
+## Deliberate boundaries
+
+One account, one production state directory, one GPU. No multi-node placement,
+MIG/MPS configuration, authentication between agents sharing an account, arbitrary
+webhooks, automatic model calls, or automatic command retries. Different projects
+may use the same names: IDs and event cursors carry identity. The queue offers
+facts and blocking waits; a separate opted-in host integration owns chat wakeups.
