@@ -117,6 +117,10 @@ def wait_job(home, identifier, stream=False, json_output=False, notices=()):
         print(f"[gpuq] DONE {job['name']} id={identifier} state={job['state']} "
               f"exit={job['exit_code']} measurement_valid={job['measurement_valid']} "
               f"reason={job['reason']}", file=sys.stderr if stream else sys.stdout)
+        peak, asked = job.get("gpu_peak_gb"), job.get("gpu_gb") or 0
+        if peak and asked > 1.25 * peak + 0.5:
+            print(f"[gpuq] highest GPU memory sampled: {peak:g} of the {asked:g} GiB it reserved. A smaller --gpu-gb lets "
+                  "more jobs run beside it; leave room, a short peak between samples is not seen", file=sys.stderr)
     return exit_status(job)
 
 

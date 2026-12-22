@@ -12,7 +12,7 @@ Submission fields:
 | `--project` | Fairness grouping and event routing; default is current absolute directory. |
 | `--owner`, `--session` | Caller-provided routing labels. |
 | `--gb` | Peak CPU + cache GiB, positive. A GPU job declares its GPU memory separately with `--gpu-gb`. |
-| `--gpu-gb` | Peak GPU memory in GiB, required for a GPU job. Shared GPU jobs load one at a time: the next starts once the last has been seen to take about 80 % of this, or after 10 minutes. What a job declares but never takes stays reserved, so declare what it really uses. |
+| `--gpu-gb` | Peak GPU memory in GiB, required for a GPU job. Count the CUDA context too (0.3-0.6 GiB more than PyTorch reports). With a card that has its own memory (x86 hosts) the jobs' GPU memory is read per process: jobs start together when what they declare fits the card, and the job record keeps the most seen (`gpu_peak_gb`). Where GPU memory is host RAM (Arm hosts such as DGX Spark) that reading is not used, and shared GPU jobs load one at a time: the next starts once the last has been seen to take about 80 % of this, or after 10 minutes. What a job declares but never takes stays reserved, so declare what it really uses. |
 | `--cpus` | Positive CPU core equivalents; cgroup quota, not pinning. |
 | `--gpu-share` | 0–100 cooperative GPU admission units. Without it a job gets no GPU (CUDA hidden), except `--isolation gpu`, which means 50; `--exclusive` needs it or `--cpu-only`. |
 | `--cpu-only` | GPU share zero, CUDA visibility disabled. |

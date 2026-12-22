@@ -78,14 +78,16 @@ It is a practical heuristic, **not a claim of globally optimal scheduling**.
 Jobs without a time limit are supported; they cannot backfill and do not provide
 predictable release times. Exclusive jobs form a drain barrier.
 
-`--gb` is peak **total CPU plus GPU GiB**, not model-weight size. `--cpus` is a
+`--gb` is peak CPU memory plus file cache in GiB. A GPU job also declares its peak
+GPU memory with `--gpu-gb`, not model-weight size. `--cpus` is a
 CPU quota in core equivalents, not CPU pinning. `--gpu-share` is a 0–100 admission
 estimate, not an enforced percentage or hardware partition. For example, two
 light jobs can request 50 each, or four can request 25 each. Actual throughput
 must be measured. Shared execution does not guarantee speedup.
 
-Default capacity is host RAM minus 12 GiB, online CPUs minus 2, four simultaneous
-jobs, and 100 GPU share units. Job defaults are 12 GiB, four CPUs and 50 GPU units.
+Default capacity is host RAM minus 12 GiB (with a card that has its own memory:
+minus a tenth of the RAM, 2 to 12 GiB, and the card's memory minus 0.5 GiB), online CPUs minus 2, four simultaneous
+jobs, and 100 GPU share units. Job defaults are 12 GiB, four CPUs and no GPU.
 All defaults can be inspected with `doctor`. Edit the numeric settings in
 `~/.local/state/gpuq/config.json` and restart `gpuq.service` to tune host policy;
 safety settings there may only be tightened (see the design notes).

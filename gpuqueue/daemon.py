@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import signal
 import socket as socket_module
@@ -15,12 +16,13 @@ import time
 from . import limits as limits_module
 from .backend import GIB, Systemd, Telemetry, atomic_json, dropin_affinity
 from .policy import ACTIVE, DEFAULTS, TERMINAL, choose, memory_fits, tighten_only, unmanaged_available, validate
-from .policy import gpu_left, gpu_loading, gpu_memory_gb, job_cpu_list, undeclared_gpu
+from .policy import gpu_left, gpu_loading, gpu_memory_fits, gpu_memory_gb, host_defaults, job_cpu_list, undeclared_gpu
 from .store import Store
 
 # Telemetry (nvidia-smi) never runs under the scheduler lock. One sampler thread makes the
 # calls, one at a time: a call stuck in the driver cannot be killed, so none is stacked on it.
 TELEMETRY_WAIT_SECONDS = 2.0  # a tick waits this long, lock released, for the sample it asked for
+GROWING_SECONDS = 60.0        # GPU with its own memory: no GPU start this soon after a job outgrew its --gpu-gb
 SUBMIT_WAIT_SECONDS = 3.0     # a submit waits this long for the first sample (host capacity)
 # Kernel crash records: only the entry NAMES (epoch seconds) are read, never the root-only files.
 PSTORE_DIR = Path("/var/lib/systemd/pstore")
@@ -49,11 +51,28 @@ def journal_boot_ends(command=None, timeout=20):
     if done.returncode != 0:
         raise OSError(f"journalctl --list-boots exited {done.returncode}: "
                       f"{done.stderr.decode(errors='replace').strip()[:300]}")
+    if not done.stdout.lstrip().startswith(b"["):  # older systemd lists the boots as text only
+        return journal_boot_ends_from_text(done.stdout.decode(errors="replace"), timeout)
     try:
         boots = json.loads(done.stdout)
         return {b["boot_id"].replace("-", ""): b["last_entry"] / 1e6 for b in boots}
     except (ValueError, TypeError, KeyError) as exc:
         raise OSError(f"journalctl --list-boots output not understood: {type(exc).__name__}: {exc}") from exc
+
+
+def journal_boot_ends_from_text(text, timeout):
+    """The same from the text list: the last entry of each of the latest ten boots is asked for."""
+    ends = {}
+    for boot in re.findall(r"\b[0-9a-f]{32}\b", text)[-10:]:
+        try:
+            done = subprocess.run(["journalctl", "-b", boot, "-n", "1", "--no-pager", "-q", "-o", "json"],
+                                  capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            ends[boot] = int(json.loads(done.stdout)["__REALTIME_TIMESTAMP"]) / 1e6
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+            continue  # the caller treats a boot that is not listed as an unclean end
+    if not ends:
+        raise OSError("journalctl --list-boots output not understood")
+    return ends
 
 
 def peer_of(connection):
@@ -111,14 +130,22 @@ class Scheduler:
     def __init__(self, home, policy_path=None):
         self.home = Path(home)
         self.store = Store(home)
+        self.telemetry = Telemetry()
+        # A GPU with its own memory (backend.separate_gpu_memory) is budgeted apart from host RAM.
+        self.separate_memory = getattr(self.telemetry, "separate_memory", False)
+        self.gpu_usable = None  # GiB on such a GPU, from the first good sample
+        self.gpu_outside = 0.0  # GiB of it that something outside gpuq keeps in use (read_gpu_use)
+        self.last_end_mono = -math.inf
+        limit_defaults = limits_module.SEPARATE_MEMORY_DEFAULTS if self.separate_memory else limits_module.DEFAULTS
         # Owner limits are read once, at start (guide Q2). An invalid policy does not stop the daemon:
         # submits are refused and admissions held, while status/cancel keep answering (guide Q1).
         self.policy_path = policy_path or limits_module.SYSTEM_PATH
         try:
-            self.limits = limits_module.load_limits(self.policy_path, self.home / "policy.json")
+            self.limits = limits_module.load_limits(self.policy_path, self.home / "policy.json",
+                                                     defaults=limit_defaults)
             self.limits_error = None
         except limits_module.LimitsError as exc:
-            self.limits = dict(limits=dict(limits_module.DEFAULTS),
+            self.limits = dict(limits=dict(limit_defaults),
                                source={k: "default" for k in limits_module.DEFAULTS}, notes=[])
             self.limits_error = str(exc)
         self.backend = Systemd(home)
@@ -127,9 +154,10 @@ class Scheduler:
         self.backend.cpu_affinity = job_cpu_list(os.cpu_count() or 1, self.watchdog_cpu)
         if self.backend.cpu_affinity is None:
             print("watchdogd CPU not found: job units get no CPUAffinity", flush=True)
-        self.telemetry = Telemetry()
         self.condition = threading.Condition(threading.RLock())
-        self.config = dict(DEFAULTS)
+        host = self.read_host()  # /proc only, no driver call
+        defaults = host_defaults(self.separate_memory, host and host["total_gb"])
+        self.config = dict(defaults)
         path = self.home / "config.json"
         if path.exists():
             supplied = json.loads(path.read_text())
@@ -144,14 +172,13 @@ class Scheduler:
             raise ValueError("max_jobs >= 1 required")
         # X1: a safety key may only tighten (policy.TIGHTEN_ONLY). A loosening value is ignored, the
         # default used, and the fact shown in status (config_ignored) and the daemon's log.
-        self.config_ignored = tighten_only(self.config)
+        self.config_ignored = tighten_only(self.config, defaults)
         for item in self.config_ignored:
             print(f"config.json: {item['key']}={item['value']!r} ignored: {item['why']}", flush=True)
         self.clock = time.monotonic
         self.capacity = None
         self.host_fresh = False
         self.sample = no_sample()
-        host = self.read_host()  # /proc only, no driver call
         if host is not None:
             self.sample.update(host)
             problem = self.set_capacity(host)
@@ -345,7 +372,40 @@ class Scheduler:
             capacity["gb"] = min(capacity["gb"], limit["max_total_gb"])
         if limit["max_total_gpu_gb"] is not None:
             capacity["gpu_gb"] = limit["max_total_gpu_gb"]
+        if self.separate_memory:
+            del capacity["mem"]
+            if self.gpu_usable is not None:  # unknown: gate() holds GPU jobs and says why
+                room = max(0.0, self.gpu_usable - max(self.config["reserve_gpu_gb"], self.gpu_outside))
+                capacity["gpu_gb"] = min(capacity.get("gpu_gb", math.inf), room)
         return capacity
+
+    def gpu_room(self):
+        return max(0.0, self.gpu_usable - self.config["reserve_gpu_gb"])
+
+    def explain(self, job, reason):
+        """Why a queued job waits. Written only when it changed: a write is synced to disk, and with hundreds of waiting
+        jobs one per job and tick would leave the daemon no time for anything else."""
+        if job.get("reason") != reason:
+            self.store.update(job, reason=reason)
+
+    def too_big_for_card(self, job):
+        """Why a queued job cannot start even with no other job on the card, or None. Only for a GPU with its own
+        memory. Such a job must not become the reserved head: it would hold up every other job, CPU jobs too."""
+        if not self.separate_memory:
+            return None
+        if job["isolation"] != "shared" and self.sample["gpu_ok"] and self.sample["gpu_util"] is None:
+            return ("held: this GPU does not report how busy it is, so gpuq cannot promise an undisturbed measurement. "
+                    "Cancel it and submit it again with --isolation shared")
+        if not job["gpu"] or self.gpu_usable is None or self.capacity is None:
+            return None
+        room = min(self.gpu_room(), self.limits["limits"]["max_total_gpu_gb"] or math.inf)
+        if job["gpu_gb"] > room + 1e-8:
+            return (f"held: it asks for {job['gpu_gb']:g} GiB of GPU memory and {room:.2f} GiB is the most a job can get "
+                    "here now. Cancel it and submit it again with a smaller --gpu-gb")
+        if not gpu_memory_fits(job, [], self.gpu_usable, self.gpu_outside, self.config["reserve_gpu_gb"]):
+            return (f"held: it asks for {job['gpu_gb']:g} of the card's {self.gpu_usable:.1f} GiB, but {self.gpu_outside:.1f} GiB is "
+                    "used outside gpuq (a display, for example). It starts when that is free; other jobs go on")
+        return None
 
     def check_limits(self, spec):
         limit, source = self.limits["limits"], self.limits["source"]
@@ -407,6 +467,7 @@ class Scheduler:
                         if sample is not None:
                             # Age counts from the call's start, so a late answer is not taken as fresh.
                             self.latest_sample, self.sample_mono = sample, self.call_mono
+                            self.gpu_usable = sample.get("gpu_usable_gb", self.gpu_usable)
                             if self.capacity is None:
                                 error = self.set_capacity(sample) or error
                     except Exception as exc:
@@ -505,6 +566,32 @@ class Scheduler:
                         "its GPU memory is not budgeted. Resubmit with --gpu-share N --gpu-gb G. Not stopped.")
                 self.store.update(job, "flagged", flags=(job.get("flags") or []) + [note])
 
+    def read_gpu_use(self, active):
+        """A GPU with its own memory: what each job's processes hold (gpu_seen_gb; not reported = 0, and then part of
+        the sample's gpu_unlisted_gb), the most seen so far (gpu_peak_gb, a sample every poll, so a short peak can be
+        missed), and a flag on a job that takes more than it declared. No job is stopped."""
+        if not self.separate_memory:
+            return
+        if self.sample["gpu_ok"]:
+            # Memory of no listed process is outside gpuq only if it cannot be a job's: every process reported its
+            # own, or no job runs and the reading began after the last one ended.
+            certain = self.sample.get("gpu_memory_complete", True) or (not active and self.sample_mono > self.last_end_mono)
+            self.gpu_outside = self.sample["gpu_unlisted_low_gb"] if certain else 0.0
+        owners, memory = self.sample.get("gpu_pids") or {}, self.sample.get("gpu_pid_gb") or {}
+        for job in active:
+            group = job.get("cgroup")
+            seen = sum(memory.get(pid) or 0 for pid, owner in owners.items()
+                       if group and (owner == group or owner.startswith(group + "/")))
+            job["gpu_seen_gb"] = seen
+            if seen > (job.get("gpu_peak_gb") or 0) + 0.05:
+                self.store.update(job, gpu_peak_gb=round(seen, 2), gpu_peak_mono=time.monotonic())
+            declared = gpu_memory_gb(job)
+            if (job["gpu"] and seen > declared + 0.05
+                    and not any(f.startswith("GPU memory over") for f in job.get("flags") or [])):
+                note = (f"GPU memory over the declared {declared:g} GiB: {seen:.1f} GiB seen. Declare more with --gpu-gb "
+                        "next time (PyTorch's own numbers leave out the 0.3-0.6 GiB of the CUDA context). Not stopped.")
+                self.store.update(job, "flagged", flags=(job.get("flags") or []) + [note])
+
     def current_sample(self, groups):
         health = self.telemetry_health()
         sample = dict(self.latest_sample or no_sample())
@@ -531,6 +618,7 @@ class Scheduler:
                               interference=job["interference"] + [reason])
 
     def finish(self, job, state, code, reason, **details):
+        self.last_end_mono = self.clock()
         self.store.update(job, "completed", state=state, exit_code=code,
                           reason=reason, ended=time.time(), **details)
         (self.home / "jobs" / job["id"] / "manifest.json").unlink(missing_ok=True)
@@ -636,15 +724,20 @@ class Scheduler:
             return "host telemetry stale or missing; admission held"
         if self.legacy:
             return "waiting for legacy queue to drain"
-        if not memory_fits(job, active, self.sample["available_gb"], self.config["reserve_gb"]):
+        if not memory_fits(job, active, self.sample["available_gb"], self.config["reserve_gb"], self.separate_memory):
             return "available RAM minus unallocated reservations is too low"
         if job["gpu"] or job["isolation"] == "host":
             if not self.telemetry_health()["healthy"]:
                 return "GPU telemetry stale or missing; GPU admission held"
             if not self.sample["gpu_ok"]:
-                return "GPU telemetry unavailable; admission held"
+                return f"GPU telemetry unavailable; admission held ({self.sample.get('gpu_error')})"
             if self.sample["external_pids"]:
                 return "unmanaged GPU processes present"
+            if self.separate_memory and not gpu_memory_fits(job, active, self.sample["gpu_usable_gb"],
+                                                            self.sample["gpu_unlisted_gb"], self.config["reserve_gpu_gb"]):
+                return (f"GPU memory too low: {gpu_memory_gb(job):g} GiB asked, {self.sample['gpu_usable_gb']:.1f} GiB on "
+                        f"the card, {self.sample['gpu_unlisted_gb']:.1f} GiB used outside any listed process; running "
+                        "jobs count with what they declared, or hold if that is more")
         if job["isolation"] != "shared":
             since = self.host_quiet_since if job["isolation"] == "host" else self.gpu_quiet_since
             if since is None or now - since < self.config["quiet_seconds"]:
@@ -671,12 +764,13 @@ class Scheduler:
         self.sample = self.current_sample(self.sample_groups)
         self.settle_late_bases(active)
         self.flag_undeclared_gpu_use(active)
+        self.read_gpu_use(active)
         self.legacy = self.legacy_jobs()
         now = time.time()
         monotonic_now = time.monotonic()
         self.last_monitor_mono = monotonic_now
         quiet_gpu = (self.sample["gpu_ok"] and not self.sample["external_pids"] and
-                     self.sample["gpu_util"] <= 5 and not any(j["gpu"] for j in active) and not self.legacy)
+                     self.sample["gpu_util"] is not None and self.sample["gpu_util"] <= 5 and not any(j["gpu"] for j in active) and not self.legacy)
         self.gpu_quiet_since = (self.gpu_quiet_since or monotonic_now) if quiet_gpu else None
         quiet_host = (quiet_gpu and not active and self.sample["cpu_busy_percent"] is not None and
                       self.sample["cpu_busy_percent"] <= self.config["host_idle_percent"])
@@ -704,69 +798,81 @@ class Scheduler:
             elif all(d["state"] == "succeeded" for d in dependencies):
                 queued.append(job)
             else:
-                self.store.update(job, reason="waiting for dependencies")
+                self.explain(job, "waiting for dependencies")
         if self.paused:
             for job in queued:
-                self.store.update(job, reason="admissions paused")
+                self.explain(job, "admissions paused")
             return
         if self.safe_mode:
             eligible = []
             for job in queued:
                 held = self.safe_mode_hold(job)
                 if held:
-                    self.store.update(job, reason=held)
+                    self.explain(job, held)
                 else:
                     eligible.append(job)
             queued = eligible
         eligible = []
         for job in queued:  # never eligible, so it cannot become the reserved head and block the queue
             if undeclared_gpu(job):
-                self.store.update(job, reason="held: queued by an older gpuq release without its GPU memory. "
+                self.explain(job, "held: queued by an older gpuq release without its GPU memory. "
                                               "Cancel it and submit it again with --gpu-gb")
+            elif self.too_big_for_card(job):
+                self.explain(job, self.too_big_for_card(job))
             else:
                 eligible.append(job)
         queued = eligible
         unknown = [j["id"] for j in active if undeclared_gpu(j)]
         if unknown:  # policy.gpu_memory_gb() refuses these too; this gives the reason in plain words
             for job in queued:
-                self.store.update(job, reason=f"admissions held: GPU job(s) {', '.join(unknown)} started by an older "
+                self.explain(job, f"admissions held: GPU job(s) {', '.join(unknown)} started by an older "
                                               "gpuq release run without a declared GPU memory; waiting for them to end")
             return
         # G2: shared GPU jobs load one at a time, for a limited time. The others are left out rather than
         # reserved, so CPU jobs still run meanwhile; but a job that already is the reserved head keeps its place.
-        loading = gpu_loading(active, self.sample["available_gb"], monotonic_now)
-        waiting = [j for j in queued if loading and j["gpu"] and j["isolation"] == "shared"]
-        if waiting:
+        # A GPU with its own memory needs none of this: its jobs' memory is read, not worked out. There only a job
+        # that has just outgrown its declaration keeps other GPU jobs waiting: nobody knows where it will stop.
+        loading = [] if self.separate_memory else gpu_loading(active, self.sample["available_gb"], monotonic_now)
+        growing = [j["id"] for j in active if self.separate_memory
+                   and (j.get("gpu_peak_gb") or 0) > gpu_memory_gb(j) + 0.05
+                   and monotonic_now - (j.get("gpu_peak_mono") or 0) < GROWING_SECONDS]
+        waiting = [j for j in queued if (loading or growing) and j["gpu"] and j["isolation"] == "shared"]
+        if growing:
+            for job in waiting:
+                self.explain(job, f"GPU job(s) {', '.join(growing)} took more GPU memory than declared and may still "
+                                  f"grow; waiting until that has not happened for {GROWING_SECONDS:g} s")
+        elif waiting:
             seen = "; ".join(f"{j['id']} seen to hold {gpu_memory_gb(j) - left:.0f} of the {gpu_memory_gb(j):g} GiB "
                              "it declared" for j, left in loading)
             for job in waiting:
-                self.store.update(job, reason=f"waiting for a GPU job to finish loading ({seen}); GPU jobs load "
+                self.explain(job, f"waiting for a GPU job to finish loading ({seen}); GPU jobs load "
                                               "one at a time")
+        if waiting:
             queued = [j for j in queued if j not in waiting]
             if self.reserved and any(j["id"] == self.reserved for j in waiting):
                 for job in queued:
-                    self.store.update(job, reason=f"waiting behind GPU job {self.reserved}, which is next and waits for "
-                                                  "another GPU job to finish loading")
+                    self.explain(job, f"waiting behind GPU job {self.reserved}, which is next and waits for "
+                                                  "another GPU job to finish loading or growing")
                 return
         if self.capacity is None or self.limits_error:
             why = (f"owner policy invalid, admissions held: {self.limits_error}" if self.limits_error
                    else "waiting for the first telemetry sample (host capacity unknown)")
             for job in queued:
-                self.store.update(job, reason=why)
+                self.explain(job, why)
             return
         # External conditions do not justify bypassing a reserved head.
         selected, self.reserved, reason = choose(queued, active, self.admission_capacity(), self.config, now,
                                                  self.reserved, monotonic_now)
         self.store.meta("reserved", self.reserved or "")
         for job in queued:
-            self.store.update(job, reason=reason if job["id"] == self.reserved else "waiting for fair admission")
+            self.explain(job, reason if job["id"] == self.reserved else "waiting for fair admission")
         if not selected:
             return
         blocked = self.gate(selected, active, monotonic_now)
         if blocked:
             self.reserved = self.reserved or selected["id"]
             self.store.meta("reserved", self.reserved)
-            self.store.update(selected, reason=blocked)
+            self.explain(selected, blocked)
             return
         root = self.home / "jobs" / selected["id"]
         try:
@@ -780,7 +886,7 @@ class Scheduler:
         # gpu_gb until the host is seen to lose it, for the job's whole life. N2: unknown when some
         # job's memory is unreadable now; settle_late_bases() sets it at the first tick it is known.
         base = unmanaged_available(active, self.sample["available_gb"])
-        if selected["gpu"]:  # from here on a fall is the new job's: settle what the earlier ones have left
+        if selected["gpu"] and not self.separate_memory:  # from here on a fall is the new job's: settle what the earlier ones have left
             for job, left in gpu_left(active, self.sample["available_gb"]):
                 if job.get("gpu_left_gb") is None:
                     self.store.update(job, gpu_left_gb=left)
@@ -797,13 +903,18 @@ class Scheduler:
         self.store.update(selected, "started", state="running", started=time.time(), started_mono=time.monotonic())
         self.gpu_quiet_since = None if selected["gpu"] else self.gpu_quiet_since
         self.host_quiet_since = None
-        self.condition.notify_all()
+        if self.separate_memory:
+            self.request_tick()  # the next job that fits starts at once, not a poll later; that tick makes no GPU call
+        else:  # where GPU memory is host RAM, jobs start at most one per poll
+            self.condition.notify_all()
 
     def submit(self, request):
         spec = {key: request[key] for key in ("name", "owner", "session", "project", "cwd", "argv",
                                               "gb", "cpus", "gpu", "isolation", "max_seconds", "after")}
         deadline = time.monotonic() + SUBMIT_WAIT_SECONDS
-        while self.capacity is None and time.monotonic() < deadline:
+        needs_gpu_size = self.separate_memory and spec["gpu"]
+        while ((self.capacity is None or (needs_gpu_size and self.gpu_usable is None))
+               and time.monotonic() < deadline):
             self.condition.wait(max(0.0, deadline - time.monotonic()))
         if self.capacity is None:
             raise ValueError("host capacity unknown: no telemetry sample yet "
@@ -814,15 +925,23 @@ class Scheduler:
         gpu_gb = request.get("gpu_gb")
         if spec["gpu"] > 0:
             if gpu_gb is None:
-                raise ValueError("a GPU job must declare its GPU memory: gpu_gb (CLI --gpu-gb GiB), at most "
-                                 f"max_job_gpu_gb={self.limits['limits']['max_job_gpu_gb']}")
+                most = self.limits["limits"]["max_job_gpu_gb"]
+                raise ValueError("a GPU job must declare its GPU memory: gpu_gb (CLI --gpu-gb GiB)"
+                                 + ("" if most is None else f", at most max_job_gpu_gb={most}"))
             if isinstance(gpu_gb, bool) or not isinstance(gpu_gb, (int, float)) or not math.isfinite(gpu_gb) \
                     or gpu_gb <= 0:
                 raise ValueError("gpu_gb must be a positive number of GiB")
         elif gpu_gb not in (None, 0):
             raise ValueError("gpu_gb needs a GPU job: add --gpu-share N")
         spec["gpu_gb"] = float(gpu_gb or 0)
-        if spec["gb"] + spec["gpu_gb"] > self.capacity["gb"] + 1e-9:
+        if self.separate_memory:
+            if spec["gpu"] and self.gpu_usable is None:
+                why = self.sample_error or (self.latest_sample or {}).get("gpu_error") or "no telemetry sample yet; retry"
+                raise ValueError(f"the GPU's memory size is unknown: {why}")
+            if spec["gpu"] and spec["gpu_gb"] > self.gpu_room() + 1e-9:
+                raise ValueError(f"gpu_gb = {spec['gpu_gb']:g} GiB exceeds the GPU's {self.gpu_room():.2f} "
+                                 f"({self.gpu_usable:.2f} usable minus {self.config['reserve_gpu_gb']:g} kept free)")
+        elif spec["gb"] + spec["gpu_gb"] > self.capacity["gb"] + 1e-9:
             raise ValueError(f"gb + gpu_gb = {spec['gb'] + spec['gpu_gb']:g} GiB exceeds host capacity "
                              f"{self.capacity['gb']:.2f} (MemTotal minus reserve; GPU memory is host RAM here)")
         self.check_limits(spec)
@@ -879,7 +998,8 @@ class Scheduler:
             if op == "status":
                 return dict(jobs=self.store.history(request.get("limit", 20)) if request.get("history") else self.store.unfinished(),
                             telemetry=self.sample, telemetry_health=self.telemetry_health(),
-                            capacity=self.capacity, limits=self.limits, limits_error=self.limits_error,
+                            capacity=self.capacity, separate_gpu_memory=self.separate_memory,
+                            gpu_usable_gb=self.gpu_usable, limits=self.limits, limits_error=self.limits_error,
                             config_ignored=self.config_ignored,
                             watchdog_cpu=self.watchdog_cpu, job_cpu_affinity=self.backend.cpu_affinity,
                             last_release=(self.store.meta("releases") or [None])[-1],

@@ -3,7 +3,7 @@ import math
 
 TERMINAL = {"succeeded", "failed", "cancelled", "skipped", "lost"}
 ACTIVE = {"starting", "running", "stopping"}
-DEFAULTS = dict(reserve_gb=12.0, reserve_cpus=2.0, max_jobs=4,
+DEFAULTS = dict(reserve_gb=12.0, reserve_gpu_gb=0.5, reserve_cpus=2.0, max_jobs=4,
                 quiet_seconds=60.0, aging_seconds=300.0,
                 cleanup_seconds=15.0, poll_seconds=2.0, log_mb=32,
                 host_idle_percent=10.0)
@@ -11,6 +11,7 @@ DEFAULTS = dict(reserve_gb=12.0, reserve_cpus=2.0, max_jobs=4,
 # loosens a safety check may only TIGHTEN against the built-in default, as the user policy may only
 # tighten the owner's limits. "floor": a smaller value loosens; "ceiling": a larger value loosens.
 #   reserve_gb         floor    RAM kept back from capacity and the MemAvailable gate (daemon set_capacity, gate)
+#   reserve_gpu_gb     floor    memory kept free on a GPU with its own memory (daemon gate)
 #   reserve_cpus       floor    CPUs kept back from capacity (daemon set_capacity)
 #   quiet_seconds      floor    quiet window before a gpu/host-exclusive start (daemon gate)
 #   cleanup_seconds    floor    stop grace counted in backfill deadlines (policy reservation_time, choose)
@@ -19,16 +20,25 @@ DEFAULTS = dict(reserve_gb=12.0, reserve_cpus=2.0, max_jobs=4,
 #   max_jobs           ceiling  concurrent jobs (policy fits)
 #   host_idle_percent  ceiling  CPU busy still called "idle", and the host-exclusive taint margin (daemon tick)
 # Not safety keys: aging_seconds (order only), log_mb (log size).
-TIGHTEN_ONLY = dict(reserve_gb="floor", reserve_cpus="floor", quiet_seconds="floor",
+TIGHTEN_ONLY = dict(reserve_gb="floor", reserve_gpu_gb="floor", reserve_cpus="floor", quiet_seconds="floor",
                     cleanup_seconds="floor", poll_seconds="floor",
                     max_jobs="ceiling", host_idle_percent="ceiling")
 
 
-def tighten_only(config):
+def host_defaults(separate_memory, total_gb):
+    """DEFAULTS for this host. The 12 GiB kept back suits a host whose RAM is also the GPU's memory (a tenth of a
+    DGX Spark). With a card that has its own memory it is a tenth of the RAM, at least 2 and at most 12 GiB:
+    otherwise a 16 GiB machine could run almost nothing."""
+    if not separate_memory or total_gb is None:
+        return dict(DEFAULTS)
+    return dict(DEFAULTS, reserve_gb=min(DEFAULTS["reserve_gb"], max(2.0, total_gb / 10)))
+
+
+def tighten_only(config, defaults=DEFAULTS):
     """Replaces every loosening value in config with its default. Returns what was ignored."""
     ignored = []
     for key, direction in TIGHTEN_ONLY.items():
-        value, default = config[key], DEFAULTS[key]
+        value, default = config[key], defaults[key]
         if (value < default) if direction == "floor" else (value > default):
             config[key] = default
             ignored.append(dict(key=key, value=value, used=default,
@@ -75,11 +85,12 @@ def gpu_memory_gb(job):
 
 
 def amount(job, key):
-    """"mem" is a job's whole host-RAM claim: GPU memory is host RAM on this machine."""
+    """"mem" is a job's whole host-RAM claim where GPU memory is host RAM. With a card that has its own memory
+    the capacity has no "mem" key, so it limits nothing (daemon.admission_capacity)."""
     if key == "mem":
         return job["gb"] + gpu_memory_gb(job)
-    if key == "gpu_gb":
-        return gpu_memory_gb(job)
+    if key == "gpu_gb":  # gpu_peak_gb is only known for a GPU with its own memory
+        return max(gpu_memory_gb(job), job.get("gpu_peak_gb") or 0)
     return job.get(key) or 0
 
 
@@ -223,7 +234,15 @@ def gpu_loading(active, available_gb, now):
             and j.get("started_mono") is not None and now - j["started_mono"] < LOADING_SECONDS]
 
 
-def memory_fits(job, active, available_gb, reserve_gb):
+def gpu_memory_fits(job, active, usable_gb, unlisted_gb, reserve_gb):
+    """The memory gate of a GPU with its own memory. Nothing is guessed from host RAM: every active job counts with
+    what it declared, or with the most its processes were ever seen to hold if that is more (any job, also one that
+    asked for no GPU): it may take that again. unlisted_gb is in use by no listed process; the reserve is there for a little of it. No job has to wait for another one to load."""
+    claims = sum(max(gpu_memory_gb(j), j.get("gpu_seen_gb") or 0, j.get("gpu_peak_gb") or 0) for j in active)
+    return gpu_memory_gb(job) + claims + max(unlisted_gb, reserve_gb) <= usable_gb + 1e-8
+
+
+def memory_fits(job, active, available_gb, reserve_gb, separate_memory=False):
     # Free RAM alone is unsafe: admitted processes may not have allocated yet. A job's CPU memory
     # is outstanding until its cgroup shows it as non-reclaimable (N1: page cache in a job's cgroup
     # is also in MemAvailable, so it does not count as taken); its GPU memory until the host is seen
@@ -232,6 +251,8 @@ def memory_fits(job, active, available_gb, reserve_gb):
     for j in active:
         held = held_gb(j)
         outstanding += j["gb"] if held is None else max(0, j["gb"] - held)
+    if separate_memory:  # the GPU's memory is not host RAM: gpu_memory_fits() is its gate
+        return job["gb"] + outstanding <= available_gb - reserve_gb
     outstanding += gpu_outstanding(active, available_gb)
     return job["gb"] + gpu_memory_gb(job) + outstanding <= available_gb - reserve_gb
 

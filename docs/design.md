@@ -117,6 +117,26 @@ telemetry staleness limit, so GPU admissions may wait for a fresh sample.
 measurement. Changing quiet-window settings changes measurement quality, not
 which commands are allowed.
 
+## GPUs with their own memory
+
+On an x86 host the card has its own memory and the driver reports it per process. There:
+
+- GPU memory is a separate budget: `--gpu-gb` is checked against the card, `--gb` against host RAM.
+- A running job counts with what it declared, or with the most its processes were seen to hold if that is more. While
+  a job that passed its declaration is still growing, and for 60 s after, no other GPU job starts. Memory in use by no
+  listed process counts too, and 0.5 GiB stays free.
+- Nothing is worked out from host RAM, so jobs that fit together start together.
+- If the driver does not report a process's memory (`[N/A]`), it counts twice: nothing is over-admitted, but jobs may
+  wait. If it does not report the card's memory, GPU jobs are refused at submit, or held, with the error.
+- If the card does not report how busy it is, exclusive jobs are set aside with the reason; shared jobs run.
+- A job too big for what is free beside a display or other memory outside gpuq is set aside with the reason; the rest
+  of the queue goes on.
+- The built-in GPU memory limits (80.4 GiB) are for GPUs that share host RAM and do not apply; limits set in a policy
+  file do.
+
+On an Arm host GPU memory is treated as host RAM (DGX Spark). An Arm server with an ordinary card is therefore
+budgeted more tightly than needed. Both cases use two fixed `nvidia-smi` queries per poll.
+
 ## Deliberate boundaries
 
 One account, one production state directory, one GPU. No multi-node placement,

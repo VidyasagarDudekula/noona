@@ -20,6 +20,8 @@ DEFAULTS = dict(
     max_job_gb=None,                # CPU + cache GiB of any job: no owner number
     max_total_gb=None,              # CPU + cache GiB of all running jobs: no owner number
 )
+# A card with its own memory is limited by its size; the two GPU numbers above are for a GPU that shares host RAM.
+SEPARATE_MEMORY_DEFAULTS = dict(DEFAULTS, max_job_gpu_gb=None, max_total_gpu_gb=None)
 
 
 class LimitsError(ValueError):
@@ -68,14 +70,14 @@ def _trusted(path, stat):
     return None
 
 
-def load_limits(system_path=SYSTEM_PATH, user_path=None, stat=os.lstat):
+def load_limits(system_path=SYSTEM_PATH, user_path=None, stat=os.lstat, defaults=DEFAULTS):
     """Returns dict(limits=..., source=..., notes=[...]).
 
     The system file counts only if it and its directory are owned by root and not writable by
     group or others (checked with lstat, so a symlink is refused). The user file may only tighten:
     per key, min(system-or-default, user). Invalid content in either file raises LimitsError.
     """
-    limits, source, notes = dict(DEFAULTS), {key: "default" for key in DEFAULTS}, []
+    limits, source, notes = dict(defaults), {key: "default" for key in defaults}, []
     system_path = str(system_path)
     why = _trusted(system_path, stat)
     if why == "missing":

@@ -1,5 +1,6 @@
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import sys
@@ -125,9 +126,23 @@ def dropin_affinity(unit_dir):
     return cpus, files
 
 
+def separate_gpu_memory():
+    """Does the GPU have its own memory? NVIDIA GPUs in x86 machines do. On Arm the GPU may share host RAM
+    (DGX Spark, Jetson), so there the answer is no and the cautious accounting is kept, also for an Arm server
+    with an ordinary card. Decided without asking the driver."""
+    return platform.machine().lower() in ("x86_64", "amd64")
+
+
+def mib(text):
+    """nvidia-smi's MiB number in GiB. ValueError when it reports none ("[N/A]")."""
+    return int(text.strip()) / 1024
+
+
 class Telemetry:
     def __init__(self):
         self.previous_cpu = None
+        self.separate_memory = separate_gpu_memory()
+        self.previous_unlisted = None
 
     def host(self):
         """/proc only, no driver call (microseconds): read fresh in every tick."""
@@ -148,6 +163,8 @@ class Telemetry:
 
     def gpu(self, managed_groups):
         """The two fixed nvidia-smi queries. Runs only on the daemon's sampler thread."""
+        if self.separate_memory:
+            return self.gpu_with_own_memory(managed_groups)
         sample = dict(gpu_ok=False, external_pids=[], gpu_util=None)
         try:
             gpu = command(["nvidia-smi", "--query-gpu=uuid,utilization.gpu", "--format=csv,noheader,nounits"], timeout=5)
@@ -170,6 +187,57 @@ class Telemetry:
                     external.append(pid)
             sample.update(gpu_ok=True, gpu_uuid=gpu_uuid, gpu_util=float(util), external_pids=external,
                           gpu_pids=owners)
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as exc:
+            sample["gpu_error"] = str(exc)
+        return sample
+
+    def gpu_with_own_memory(self, managed_groups):
+        """gpu() for a card with its own memory, still two queries: they also ask for the memory, which such a card
+        reports per process. Adds gpu_pid_gb {pid: GiB, None if not reported}, gpu_usable_gb (used + free, so
+        without what the driver keeps for itself) and gpu_unlisted_gb (used, but by no listed process: a display,
+        for example). gpu_util is None when not reported (MIG): then no job gets an exclusive quiet window.
+        The processes are read first: memory taken between the two reads then counts twice. Memory given back
+        between them makes gpu_unlisted_gb too small for that one sample, so the larger of two samples counts;
+        gpu_unlisted_low_gb is the smaller one, what stays used. gpu_memory_complete: no job's memory can be in them."""
+        sample, previous, self.previous_unlisted = (
+            dict(gpu_ok=False, external_pids=[], gpu_util=None), self.previous_unlisted, None)
+        try:
+            processes = command(["nvidia-smi", "--query-compute-apps=pid,used_memory",
+                                 "--format=csv,noheader,nounits"], timeout=5)
+            gpu = command(["nvidia-smi", "--query-gpu=uuid,utilization.gpu,memory.used,memory.free",
+                           "--format=csv,noheader,nounits"], timeout=5)
+            if gpu.returncode or processes.returncode:
+                raise ValueError("nvidia-smi failed")
+            rows = gpu.stdout.strip().splitlines()
+            if len(rows) != 1:
+                raise ValueError("this scheduler currently supports exactly one GPU")
+            gpu_uuid, util, used, free = [x.strip() for x in rows[0].split(",")]
+            used, free = mib(used), mib(free)
+            external, owners, memory, complete = [], {}, {}, True
+            for line in processes.stdout.splitlines():
+                pid, taken = line.split(",", 1)
+                pid = int(pid)
+                try:
+                    group = Path(f"/proc/{pid}/cgroup").read_text().strip().split("::", 1)[1]
+                except FileNotFoundError:
+                    complete = False  # gone, or its number is another container's: what it holds is unlisted
+                    continue
+                owners[pid] = group
+                try:  # a pid listed twice counts once: if both were real, the rest shows up as unlisted
+                    memory[pid] = max(memory.get(pid) or 0, mib(taken))
+                except ValueError:
+                    memory.setdefault(pid, None)
+                    complete = False
+                if not any(group == g or group.startswith(g + "/") for g in managed_groups if g):
+                    external.append(pid)
+            unlisted = max(0.0, used - sum(m for m in memory.values() if m is not None))
+            self.previous_unlisted = unlisted
+            sample.update(gpu_ok=True, gpu_uuid=gpu_uuid, external_pids=external,
+                          gpu_util=None if util.startswith("[") else float(util),
+                          gpu_memory_complete=complete,
+                          gpu_pids=owners, gpu_pid_gb=memory, gpu_usable_gb=used + free,
+                          gpu_unlisted_gb=max(unlisted, previous or 0.0),
+                          gpu_unlisted_low_gb=unlisted if previous is None else min(unlisted, previous))
         except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as exc:
             sample["gpu_error"] = str(exc)
         return sample
