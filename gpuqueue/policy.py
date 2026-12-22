@@ -7,6 +7,34 @@ DEFAULTS = dict(reserve_gb=12.0, reserve_cpus=2.0, max_jobs=4,
                 quiet_seconds=60.0, aging_seconds=300.0,
                 cleanup_seconds=15.0, poll_seconds=2.0, log_mb=32,
                 host_idle_percent=10.0)
+# X1: config.json is writable by any process of this account, so a key that
+# loosens a safety check may only TIGHTEN against the built-in default, as the user policy may only
+# tighten the owner's limits. "floor": a smaller value loosens; "ceiling": a larger value loosens.
+#   reserve_gb         floor    RAM kept back from capacity and the MemAvailable gate (daemon set_capacity, gate)
+#   reserve_cpus       floor    CPUs kept back from capacity (daemon set_capacity)
+#   quiet_seconds      floor    quiet window before a gpu/host-exclusive start (daemon gate)
+#   cleanup_seconds    floor    stop grace counted in backfill deadlines (policy reservation_time, choose)
+#   poll_seconds       floor    nvidia-smi call rate (daemon loop); a LARGER value cannot stretch the
+#                               staleness limits either: they use at most the default (daemon stale_seconds)
+#   max_jobs           ceiling  concurrent jobs (policy fits)
+#   host_idle_percent  ceiling  CPU busy still called "idle", and the host-exclusive taint margin (daemon tick)
+# Not safety keys: aging_seconds (order only), log_mb (log size).
+TIGHTEN_ONLY = dict(reserve_gb="floor", reserve_cpus="floor", quiet_seconds="floor",
+                    cleanup_seconds="floor", poll_seconds="floor",
+                    max_jobs="ceiling", host_idle_percent="ceiling")
+
+
+def tighten_only(config):
+    """Replaces every loosening value in config with its default. Returns what was ignored."""
+    ignored = []
+    for key, direction in TIGHTEN_ONLY.items():
+        value, default = config[key], DEFAULTS[key]
+        if (value < default) if direction == "floor" else (value > default):
+            config[key] = default
+            ignored.append(dict(key=key, value=value, used=default,
+                                why=f"config.json may only tighten {key} ({'raise' if direction == 'floor' else 'lower'} "
+                                    f"it from the default {default:g}); the default is used"))
+    return ignored
 
 
 def validate(spec, capacity):
@@ -34,11 +62,33 @@ def conflict(a, b):
             (a["isolation"] == "gpu" or b["isolation"] == "gpu"))
 
 
+def undeclared_gpu(job):
+    """A GPU job without a declared GPU memory. Submit refuses these, so it comes from an older release."""
+    return bool(job.get("gpu")) and not job.get("gpu_gb")
+
+
+def gpu_memory_gb(job):
+    """Declared GPU memory of a job in GiB; infinite when a GPU job declares none. An older release
+    had no limit on it, so no number, max_job_gpu_gb included, is known to be enough: nothing may be
+    admitted beside such a job (fails closed)."""
+    return math.inf if undeclared_gpu(job) else job.get("gpu_gb") or 0
+
+
+def amount(job, key):
+    """"mem" is a job's whole host-RAM claim: GPU memory is host RAM on this machine."""
+    if key == "mem":
+        return job["gb"] + gpu_memory_gb(job)
+    if key == "gpu_gb":
+        return gpu_memory_gb(job)
+    return job.get(key) or 0
+
+
 def fits(job, active, capacity, max_jobs):
+    """A capacity key that is absent is unbounded (mem, gpu_gb: older callers pass gb/cpus/gpu only)."""
     return (len(active) < max_jobs and
             not any(conflict(job, other) for other in active) and
-            all(job[k] + sum(j[k] for j in active) <= capacity[k] + 1e-8
-                for k in ("gb", "cpus", "gpu")))
+            all(amount(job, k) + sum(amount(j, k) for j in active) <= capacity.get(k, math.inf) + 1e-8
+                for k in ("mem", "gb", "cpus", "gpu", "gpu_gb")))
 
 
 def rank(queued, active, capacity, now, aging_seconds):
@@ -94,7 +144,105 @@ def choose(queued, active, capacity, config, now, reserved_id=None, monotonic_no
     return None, head["id"], "waiting for reserved resources"
 
 
+def held_gb(job):
+    """N1: GiB a job's cgroup holds that the kernel cannot reclaim,
+    memory.current minus the file LRUs and reclaimable slab (backend.reclaimable_bytes). Those are left
+    out because MemAvailable already counts them as available; counting it here too would count
+    it twice, and its leaving would look like a GPU allocation. None = unknown (N2): callers then
+    err safe. A job dict without the field (policy-level callers) falls back to memory_gb."""
+    if "memory_held_gb" in job:
+        return job["memory_held_gb"]
+    return job.get("memory_gb", 0)
+
+
+def unmanaged_available(active, available_gb):
+    """MemAvailable plus the non-reclaimable cgroup memory of every active job: what would be
+    available if no job had charged memory. GPU memory is host RAM here but is NOT charged to a
+    cgroup, so a GPU allocation lowers this value; a job's own CPU memory (charged) does not, and
+    page cache moving into or out of a job's cgroup does not either (N1).
+    None when any active job's memory is unknown (N2)."""
+    held = [held_gb(j) for j in active]
+    if any(h is None for h in held):
+        return None
+    return available_gb + sum(held)
+
+
+LOADED_FRACTION = 0.8  # a GPU job seen to hold this much of its declared GPU memory has done its loading
+LOADING_SECONDS = 600.0  # and one that never gets there keeps other GPU jobs waiting for at most this long
+
+
+def gpu_left(active, available_gb):
+    """INTERIM GUARD until C2/B3 (X2, G2). [(job, GiB)] for every active GPU job: the
+    declared GPU memory it has not yet been seen to take, for its whole life (no time window).
+
+    A job records unmanaged_available() at its start; a fall since then is taken to be its allocation.
+    The host does not say which job took memory, and a job may take more than it declared: B (declared 40)
+    taking 70 looks like B's 40 plus A's 30 while A has taken nothing. So when the next GPU job starts,
+    the daemon stores what the earlier ones have left (gpu_left_gb), and later falls never lower that.
+    A rise does raise it again: what looked like the job's allocation may have been another program's.
+    No credit at all, the job counts whole: with no recorded value (N2: started while some job's memory
+    was unknown and not yet given a late base), while any active job's memory is unknown (N2), and when
+    more than one job has nothing stored (records from another version).
+
+    Remaining hole, documented: memory taken outside gpuq, or by an earlier GPU job growing, after a GPU
+    job starts is mistaken for that job's allocation. Only a per-process GPU memory
+    reading can tell them apart (B4/C2).
+    Errs safe: memory freed after a start (an earlier job or another program ending) makes the job look
+    less allocated, so it is held longer, never admitted early. If another GPU job starts then, that is
+    stored and stays until the job ends, also when jobs simply end in the order they came: a long-running
+    job can be counted higher than it is. Page cache entering or leaving a
+    job's cgroup is neutral (N1: unmanaged_available counts only non-reclaimable memory).
+    A GPU job with no declared GPU memory has infinitely much left (gpu_memory_gb)."""
+    now_value = unmanaged_available(active, available_gb)
+    jobs = [j for j in active if j.get("gpu")]
+    unstored = [j for j in jobs if j.get("gpu_left_gb") is None]
+    result = []
+    for job in jobs:
+        declared, stored = gpu_memory_gb(job), job.get("gpu_left_gb")
+        base = job.get("unmanaged_available_at_start")
+        if base is None or now_value is None or (stored is None and len(unstored) > 1):
+            left = declared
+        else:
+            left = max(stored or 0.0, declared - max(0.0, base - now_value))
+        result.append((job, left))
+    return result
+
+
+def gpu_outstanding(active, available_gb):
+    """GiB of declared GPU memory still to be taken by the active jobs (gpu_left)."""
+    return sum(left for _, left in gpu_left(active, available_gb))
+
+
+def gpu_loading(active, available_gb, now):
+    """[(job, GiB left)]: the shared GPU jobs still loading; other shared GPU jobs wait for them. Not needed for
+    safety (gpu_left is): a job that starts while another loads fixes the other's memory as "left" for
+    good, so waiting a little keeps that memory usable. Hence the time limit."""
+    return [(j, left) for j, left in gpu_left(active, available_gb)
+            if j["isolation"] == "shared" and j.get("gpu_left_gb") is None
+            and left > (1 - LOADED_FRACTION) * gpu_memory_gb(j)
+            and j.get("started_mono") is not None and now - j["started_mono"] < LOADING_SECONDS]
+
+
 def memory_fits(job, active, available_gb, reserve_gb):
-    # Free RAM alone is unsafe: admitted processes may not have allocated yet.
-    outstanding = sum(max(0, j["gb"] - j.get("memory_gb", 0)) for j in active)
-    return job["gb"] + outstanding <= available_gb - reserve_gb
+    # Free RAM alone is unsafe: admitted processes may not have allocated yet. A job's CPU memory
+    # is outstanding until its cgroup shows it as non-reclaimable (N1: page cache in a job's cgroup
+    # is also in MemAvailable, so it does not count as taken); its GPU memory until the host is seen
+    # to lose it. A job whose memory is unknown (N2) counts its whole gb.
+    outstanding = 0
+    for j in active:
+        held = held_gb(j)
+        outstanding += j["gb"] if held is None else max(0, j["gb"] - held)
+    outstanding += gpu_outstanding(active, available_gb)
+    return job["gb"] + gpu_memory_gb(job) + outstanding <= available_gb - reserve_gb
+
+
+def job_cpu_list(cpu_count, avoid):
+    """CPUAffinity= for job units: every CPU except `avoid`, the CPU of the kernel thread that pings
+    the hardware watchdog (watchdogd, a single real-time thread). A job's exit work (driver teardown,
+    unpinning pinned memory) runs on the job's own CPU; on PREEMPT(none) a long loop there holds
+    the ping and the 10 s watchdog resets the host. None = no affinity (unknown CPU, or no CPU left).
+    Affinity is advisory: a job may widen it itself (cpuset is not delegated to the user manager)."""
+    if avoid is None or cpu_count < 2 or not 0 <= avoid < cpu_count:
+        return None
+    ranges = [(0, avoid - 1), (avoid + 1, cpu_count - 1)]
+    return ",".join(f"{a}" if a == b else f"{a}-{b}" for a, b in ranges if a <= b)

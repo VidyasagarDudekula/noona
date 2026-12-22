@@ -22,6 +22,7 @@ def run(home, identifier):
                 env["CUDA_VISIBLE_DEVICES"] = ""
             else:
                 env.setdefault("CUDA_VISIBLE_DEVICES", manifest["gpu_uuid"])
+                env["GPUQ_GPU_GB"] = f"{manifest.get('gpu_gb', 0):g}"  # the job's GPU memory budget
             child = subprocess.Popen(manifest["argv"], cwd=manifest["cwd"], env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL)

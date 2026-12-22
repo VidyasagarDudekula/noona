@@ -11,9 +11,10 @@ Submission fields:
 | --- | --- |
 | `--project` | Fairness grouping and event routing; default is current absolute directory. |
 | `--owner`, `--session` | Caller-provided routing labels. |
-| `--gb` | Peak aggregate CPU+GPU GiB, positive. |
+| `--gb` | Peak CPU + cache GiB, positive. A GPU job declares its GPU memory separately with `--gpu-gb`. |
+| `--gpu-gb` | Peak GPU memory in GiB, required for a GPU job. Shared GPU jobs load one at a time: the next starts once the last has been seen to take about 80 % of this, or after 10 minutes. What a job declares but never takes stays reserved, so declare what it really uses. |
 | `--cpus` | Positive CPU core equivalents; cgroup quota, not pinning. |
-| `--gpu-share` | 0–100 cooperative GPU admission units. Default 50. |
+| `--gpu-share` | 0–100 cooperative GPU admission units. Without it a job gets no GPU (CUDA hidden), except `--isolation gpu`, which means 50; `--exclusive` needs it or `--cpu-only`. |
 | `--cpu-only` | GPU share zero, CUDA visibility disabled. |
 | `--isolation shared\|gpu\|host` | Sharing/measurement scope. |
 | `--exclusive` | Host isolation compatibility alias. |

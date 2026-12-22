@@ -71,6 +71,8 @@ class Store:
         event = {k: job.get(k) for k in ("id", "name", "project", "owner", "session", "state",
                                         "exit_code", "reason", "measurement_valid")}
         event.update(kind=kind, time=time.time(), terminal=job["state"] in TERMINAL)
+        if job.get("cancelled_by"):  # N5: who asked for the cancel, on its events
+            event["cancelled_by"] = job["cancelled_by"]
         self.db.execute("INSERT INTO events(job_id,owner,session,data) VALUES (?,?,?,?)",
                         (job["id"], job["owner"], job["session"], json.dumps(event)))
 

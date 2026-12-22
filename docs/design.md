@@ -103,9 +103,16 @@ Create `~/.local/state/gpuq/config.json` with only the keys to override:
 ```
 
 Restart `systemctl --user restart gpuq.service`. Running jobs keep their existing
-limits. New admissions use the new capacity and policy. The cleanup allowance
-must be at least 15 seconds to cover systemd's 10-second stop grace. Numeric
-settings must be finite and nonnegative; capacity must remain positive.
+limits. New admissions use the new capacity and policy. Numeric settings must be
+finite and nonnegative; capacity must remain positive.
+
+Safety settings may only be tightened against the defaults shown above, as the
+user policy file may only tighten the owner's limits: `reserve_gb`,
+`reserve_cpus`, `quiet_seconds`, `cleanup_seconds` and `poll_seconds` may be
+raised, `max_jobs` and `host_idle_percent` lowered. A loosening value is ignored,
+the default is used, and `gpuq status` prints a `Config ignored:` line. A
+`poll_seconds` above the default polls less often but does not stretch the
+telemetry staleness limit, so GPU admissions may wait for a fresh sample.
 `host_idle_percent` is a coarse whole-host CPU threshold, not a DRAM bandwidth
 measurement. Changing quiet-window settings changes measurement quality, not
 which commands are allowed.

@@ -12,13 +12,15 @@ from .policy import ACTIVE, TERMINAL
 
 GUIDE = """GPUQ agent contract (same Linux account, any repository)
 1. Use gpuq submit or gpuq run for GPU work and substantial CPU/RAM work.
-2. Declare total peak CPU+GPU GiB (--gb), CPU cores (--cpus), GPU share estimate
-   (--gpu-share 1..100), or --cpu-only. The share is an admission hint, not a GPU quota.
+2. Declare CPU + cache GiB (--gb) and CPU cores (--cpus). GPU work must ask for the
+   GPU: --gpu-share 1..100 (an admission hint, not a GPU quota) or --isolation gpu,
+   and declare its GPU memory with --gpu-gb (the job sees it as GPUQ_GPU_GB).
+   Without --gpu-share or --isolation gpu the job gets no GPU: CUDA is hidden from it.
 3. Use --exclusive (host isolation) for bandwidth or timing measurements.
    --isolation gpu allows CPU jobs alongside it; shared permits co-runners.
 4. Supply --project, --owner, --session so results route to the right consumer.
-5. Use --max-min when a hard deadline is acceptable. Unlimited jobs are allowed,
-   but cannot backfill ahead of a reserved job. Timeouts kill the whole job cgroup.
+5. --max-min defaults to 180 minutes. --max-min 0 is unlimited, but such a job
+   cannot backfill ahead of a reserved job. Timeouts kill the whole job cgroup.
 6. Save the immutable job ID. Use wait ID or filtered events, not repeated model turns.
    events --project P --owner O --session S --after CURSOR --follow is durable JSONL.
    Save seq after handling an event; replay is at least once. Deduplicate by seq.
@@ -56,6 +58,27 @@ def read_rpc(home, request):
             time.sleep(0.5)
 
 
+NO_GPU = "no GPU requested: CUDA is hidden from this job; use --gpu-share N for GPU work"
+
+
+def gpu_request(args, isolation):
+    """Returns (share, notices). A job gets the GPU only when it asks for it."""
+    if args.cpu_only and args.gpu_share is not None:
+        raise ValueError("--cpu-only and --gpu-share contradict each other; choose one")
+    if args.gpu_gb is not None and (args.cpu_only or (args.gpu_share is None and isolation != "gpu")):
+        raise ValueError("--gpu-gb needs a GPU job: add --gpu-share N")
+    if args.gpu_share is not None:
+        return args.gpu_share, []
+    if args.cpu_only:
+        return 0, []
+    if isolation == "gpu":
+        return 50, []  # GPU isolation is a GPU job; 50 was the share it always had
+    if isolation == "host":
+        raise ValueError("an exclusive (host) job must say --gpu-share N for a GPU benchmark "
+                         "or --cpu-only for a CPU one")
+    return 0, [NO_GPU]
+
+
 def exit_status(job):
     code = job["exit_code"]
     if code == 0 and not job["measurement_valid"]:
@@ -78,7 +101,7 @@ def pump_log(home, identifier, offset):
         return offset
 
 
-def wait_job(home, identifier, stream=False, json_output=False):
+def wait_job(home, identifier, stream=False, json_output=False, notices=()):
     job = read_rpc(home, dict(op="get", id=identifier))
     identifier = job["id"]
     offset = 0
@@ -89,7 +112,7 @@ def wait_job(home, identifier, stream=False, json_output=False):
     if stream:
         pump_log(home, identifier, offset)
     if json_output:
-        print(json.dumps(job))
+        print(json.dumps(dict(job, notices=list(notices)) if notices else job))
     else:
         print(f"[gpuq] DONE {job['name']} id={identifier} state={job['state']} "
               f"exit={job['exit_code']} measurement_valid={job['measurement_valid']} "
@@ -108,11 +131,15 @@ def parser():
         p.add_argument("--owner", default=os.environ.get("GPUQ_OWNER", os.environ.get("USER", "local")))
         p.add_argument("--session", default=os.environ.get("GPUQ_SESSION", ""))
         p.add_argument("--project", default=os.environ.get("GPUQ_PROJECT", str(Path.cwd())))
-        p.add_argument("--gb", type=float, default=12, help="peak total CPU+GPU memory in GiB")
+        p.add_argument("--gb", type=float, default=12, help="peak CPU + cache memory in GiB (GPU memory: --gpu-gb)")
         p.add_argument("--cpus", type=float, default=4)
-        p.add_argument("--gpu-share", type=float, default=50)
+        p.add_argument("--gpu-share", type=float, default=None,
+                       help="ask for the GPU: admission share 1..100 (default: no GPU)")
+        p.add_argument("--gpu-gb", type=float, default=None,
+                       help="GPU memory in GiB a GPU job will use (required with --gpu-share)")
         p.add_argument("--cpu-only", action="store_true")
-        p.add_argument("--max-min", type=float, default=0, help="hard runtime limit; 0 is unlimited")
+        p.add_argument("--max-min", type=float, default=180,
+                       help="hard runtime limit in minutes (default 180); 0 is unlimited")
         p.add_argument("--isolation", choices=["shared", "gpu", "host"], default="shared")
         p.add_argument("--exclusive", action="store_true", help="alias for host isolation")
         p.add_argument("--after", action="append", default=[], metavar="JOB_ID")
@@ -141,9 +168,39 @@ def parser():
     p.add_argument("--once-terminal", action="store_true")
     for name in ("pause", "resume", "guide", "daemon", "install"):
         sub.add_parser(name)
+    p = sub.add_parser("release", help="lift safe mode and every quarantine (asks first unless --yes)")
+    p.add_argument("--yes", action="store_true", help="for the owner only: do not ask; the release is recorded with who sent it")
     p = sub.add_parser("worker", help=argparse.SUPPRESS)
     p.add_argument("id")
     return root
+
+
+def confirm_release(home, yes):
+    """X4: show what a release lifts and ask, unless --yes. Without a terminal it refuses rather
+    than wait. N6: the refusal does not show the way around it: lifting safe mode is the owner's
+    decision, so an unattended caller (an agent) is told to stop and ask the owner. --yes is for the
+    owner and is documented in `gpuq release --help`; the daemon records who sent any release."""
+    status = rpc(home, dict(op="status"))
+    safe = status.get("safe_mode")
+    quarantined = status.get("quarantined") or []
+    if safe:
+        print(f"SAFE MODE since {time.ctime(safe['since'])}: {safe['reason']}", file=sys.stderr)
+    else:
+        print("Safe mode is off.", file=sys.stderr)
+    for q in quarantined:
+        print(f"  quarantined {q['id'][:12]} {q['name']} ({q['state']}): {q['why']}", file=sys.stderr)
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        print("gpuq: not released. Lifting safe mode is the owner's decision: the host went down while a "
+              "job ran. If you are an agent, stop here and ask the owner; do not release it yourself.",
+              file=sys.stderr)
+        return False
+    answer = input(f"Release safe mode and {len(quarantined)} quarantined job(s)? [y/N] ")
+    if answer.strip().lower() in ("y", "yes"):
+        return True
+    print("gpuq: not released", file=sys.stderr)
+    return False
 
 
 def main(argv=None):
@@ -172,17 +229,21 @@ def main(argv=None):
             command = args.command[1:] if args.command[:1] == ["--"] else args.command
             if not command:
                 p.error("provide a command after --")
+            isolation = "host" if args.exclusive else args.isolation
+            gpu, notices = gpu_request(args, isolation)
             request = dict(op="submit", name=args.name, owner=args.owner, session=args.session,
                            project=args.project, cwd=str(Path.cwd()), argv=command, env=dict(os.environ),
-                           gb=args.gb, cpus=args.cpus, gpu=0 if args.cpu_only else args.gpu_share,
-                           isolation="host" if args.exclusive else args.isolation,
-                           max_seconds=args.max_min * 60, after=args.after, key=args.key or uuid.uuid4().hex)
+                           gb=args.gb, gpu_gb=args.gpu_gb, cpus=args.cpus, gpu=gpu, isolation=isolation,
+                           max_seconds=args.max_min * 60, after=args.after, key=args.key or uuid.uuid4().hex,
+                           notices=notices)
             job = rpc(home, request)
+            for notice in notices:
+                print(f"[gpuq] {notice}", file=sys.stderr)
             if args.action == "submit":
-                print(json.dumps(job) if args.json else job["id"])
+                print(json.dumps(dict(job, notices=notices)) if args.json else job["id"])
                 return 0
             print(f"[gpuq] submitted {job['id']} ({job['name']}); Ctrl-C detaches", file=sys.stderr)
-            return wait_job(home, job["id"], stream=not args.json, json_output=args.json)
+            return wait_job(home, job["id"], stream=not args.json, json_output=args.json, notices=notices)
         if args.action == "wait":
             code = 0
             for identifier in args.ids:
@@ -201,7 +262,9 @@ def main(argv=None):
                     break
                 job = read_rpc(home, dict(op="wait", id=job["id"], timeout=1))
             return 0
-        if args.action in ("pause", "resume"):
+        if args.action == "release" and not confirm_release(home, args.yes):
+            return 1
+        if args.action in ("pause", "resume", "release"):
             print(json.dumps(rpc(home, dict(op=args.action))))
             return 0
         if args.action == "events":
@@ -234,12 +297,26 @@ def main(argv=None):
                       f"{j['isolation']:6} {j['name']} / {j['project']} / {j['owner']}")
                 if j["state"] == "queued":
                     print(f"  {j['reason']}")
+                for flag in j.get("flags") or []:
+                    print(f"  FLAG: {flag}")
             if not jobs:
                 print("(none)")
+            elif any(j["gpu"] == 0 for j in jobs):
+                print("GPU 0 = no GPU requested: CUDA is hidden from those jobs.")
             if status["legacy"]:
                 print(f"Legacy queue: {len(status['legacy'])} live tickets; new admissions held.")
             if status["paused"]:
                 print("Admissions paused.")
+            if status.get("safe_mode"):
+                safe = status["safe_mode"]
+                print(f"SAFE MODE since {time.ctime(safe['since'])}: {safe['reason']}")
+                for q in status.get("quarantined", []):
+                    print(f"  quarantined {q['id'][:12]} {q['name']} ({q['state']}): {q['why']}")
+                print(f"  {safe['release']}")
+            for warning in status.get("warnings", []):
+                print(f"Warning: {warning['warning']}")
+            for item in status.get("config_ignored") or []:
+                print(f"Config ignored: {item['key']}={item['value']!r}: {item['why']}")
             if status["error"]:
                 print(f"Admission held: {status['error']}")
         return 0

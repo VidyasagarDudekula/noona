@@ -24,8 +24,8 @@ def job(identifier, **changes):
 
 class PolicyTests(unittest.TestCase):
     def test_unallocated_memory_is_reserved(self):
-        self.assertFalse(memory_fits(job("new", gb=50), [job("old", gb=40, memory_gb=0)], 90, 12))
-        self.assertTrue(memory_fits(job("new", gb=50), [job("old", gb=40, memory_gb=40)], 70, 12))
+        self.assertFalse(memory_fits(job("new", gb=50, gpu=0), [job("old", gb=40, gpu=0, memory_gb=0)], 90, 12))
+        self.assertTrue(memory_fits(job("new", gb=50, gpu=0), [job("old", gb=40, gpu=0, memory_gb=40)], 70, 12))
 
     def test_exclusive_scopes(self):
         cpu = job("cpu", gpu=0)
@@ -132,6 +132,10 @@ class FakeBackend:
     def inspect(self, job):
         return self.units.get(job["id"], dict(LoadState="not-found", ActiveState="inactive"))
 
+    def reclaimable_bytes(self, group):
+        # N1: no page cache, so held memory equals MemoryCurrent as before.
+        return 0
+
     def stop(self, job):
         self.stops.append(job["id"])
         self.units.pop(job["id"], None)
@@ -141,7 +145,11 @@ class DaemonTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.patches = [patch("gpuqueue.daemon.Telemetry", FakeTelemetry),
-                        patch("gpuqueue.daemon.Systemd", FakeBackend)]
+                        patch("gpuqueue.daemon.Systemd", FakeBackend),
+                        patch("gpuqueue.limits.SYSTEM_PATH", Path(self.tmp.name) / "system-policy.json"),
+                        patch("gpuqueue.daemon.PSTORE_DIR", Path(self.tmp.name) / "pstore"),
+                        # X3: never read the real journal from a test (it starts journalctl)
+                        patch("gpuqueue.daemon.journal_boot_ends", lambda: {})]
         for p in self.patches:
             p.start()
         from gpuqueue.daemon import Scheduler
@@ -150,13 +158,15 @@ class DaemonTests(unittest.TestCase):
         self.s.config["quiet_seconds"] = 0
 
     def tearDown(self):
+        self.s.close()  # stop the sampler thread before the store closes (T1)
+        self.s.sampler_thread.join(5)
         self.s.store.db.close()
         for p in reversed(self.patches):
             p.stop()
         self.tmp.cleanup()
 
     def submit(self, **changes):
-        request = dict(job("x"), op="submit", env={"PATH": "/usr/bin"})
+        request = dict(job("x"), op="submit", env={"PATH": "/usr/bin"}, gpu_gb=10)
         request.update(changes)
         return self.s.handle(request)
 

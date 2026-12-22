@@ -45,7 +45,7 @@ use `gpuq cancel ID`. Names may repeat; use the returned ID for automation.
 ```sh
 # Bandwidth/latency measurements: no other queued CPU or GPU workload.
 gpuq run --name bandwidth --project kernels --owner agent-two --session test-4 \
-  --gb 8 --cpus 4 --exclusive --max-min 5 -- ./benchmark
+  --gb 8 --cpus 4 --exclusive --gpu-share 100 --max-min 5 -- ./benchmark
 
 # GPU alone, while CPU-only jobs may coexist.
 gpuq submit --name gpu-alone --gb 16 --cpus 4 --isolation gpu -- ./experiment
@@ -87,7 +87,8 @@ must be measured. Shared execution does not guarantee speedup.
 Default capacity is host RAM minus 12 GiB, online CPUs minus 2, four simultaneous
 jobs, and 100 GPU share units. Job defaults are 12 GiB, four CPUs and 50 GPU units.
 All defaults can be inspected with `doctor`. Edit the numeric settings in
-`~/.local/state/gpuq/config.json` and restart `gpuq.service` to tune host policy.
+`~/.local/state/gpuq/config.json` and restart `gpuq.service` to tune host policy;
+safety settings there may only be tightened (see the design notes).
 See [configuration and algorithm details](docs/design.md).
 
 ## Completion and agent integration
