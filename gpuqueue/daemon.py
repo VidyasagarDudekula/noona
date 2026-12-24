@@ -398,6 +398,7 @@ class Scheduler:
             if self.gpu_usable is not None:  # unknown: gate() holds GPU jobs and says why
                 room = max(0.0, self.gpu_usable - max(self.config["reserve_gpu_gb"], self.gpu_outside))
                 capacity["gpu_gb"] = min(capacity.get("gpu_gb", math.inf), room)
+                capacity["gpu_covered"] = max(0.0, self.config["reserve_gpu_gb"] - self.gpu_outside)
         return capacity
 
     def gpu_room(self):
@@ -1201,7 +1202,9 @@ class Scheduler:
         spec["workload_key"] = workload_key(spec["cwd"], spec["argv"])
         if self.separate_memory and spec["gpu"]:
             peaks = self.store.past_gpu_peaks(spec["workload_key"])
-            spec["gpu_context_gb"] = 0.0 if peaks and max(peaks) <= spec["gpu_gb"] else CONTEXT_GB
+            # A sampled peak can miss the real one, so only several runs with room to spare count as proof.
+            proven = len(peaks) >= HISTORY_RUNS and max(peaks) + CONTEXT_GB <= spec["gpu_gb"]
+            spec["gpu_context_gb"] = 0.0 if proven else CONTEXT_GB
         # The files first: on a full disk this submission is refused and leaves no job behind that nobody knows of.
         identifier = uuid.uuid4().hex
         root = self.home / "jobs" / identifier

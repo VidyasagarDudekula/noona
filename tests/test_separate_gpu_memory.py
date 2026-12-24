@@ -112,19 +112,37 @@ class ForgottenContext(SeparateBase):
         self.assertEqual(self.start(self.scheduler(), 23.5), 1)
 
     def test_proven_sizes_cost_nothing_extra(self):
-        s = self.scheduler()
-        done = self.gpu(s, "same", 23.5 / 4)
-        s.store.update(s.store.get(done["id"]), state="succeeded", gpu_peak_gb=5.8)
-        self.assertEqual(self.start(s, *[23.5 / 4] * 4), 4)
+        for runs, peak, together in ((5, 5.5, 4), (4, 5.5, 3), (5, 5.7, 3)):
+            s = self.scheduler()
+            s.store.db.execute("DELETE FROM jobs")
+            for _ in range(runs):
+                done = self.gpu(s, "same", 23.5 / 4)
+                s.store.update(s.store.get(done["id"]), state="succeeded", gpu_peak_gb=peak)
+            self.assertEqual(self.start(s, *[23.5 / 4] * 4), together, (runs, peak))
+
+    def test_outside_use_eats_the_reserve_first(self):
+        job = lambda gb: dict(gpu=1, gpu_gb=gb, gpu_context_gb=0.35)
+        for outside, most in ((0, 13.15), (0.4, 12.9), (1, 12.3)):  # beside a 10 GiB job; two contexts of 0.35
+            self.assertTrue(gpu_memory_fits(job(most - 0.01), [job(10)], 24, outside, 0.5), outside)
+            self.assertFalse(gpu_memory_fits(job(most + 0.01), [job(10)], 24, outside, 0.5), outside)
+        self.assertTrue(gpu_memory_fits(job(23), [], 24, 1, 0.5))  # alone
+
+
+    def test_what_a_job_holds_now_counts_even_before_it_is_its_recorded_peak(self):
+        held = dict(gpu=1, gpu_gb=9.65, gpu_peak_gb=10, gpu_seen_gb=10.04)
+        self.assertFalse(gpu_memory_fits(dict(gpu=1, gpu_gb=13.48), [held], 24, 0, 0.5))
+        self.assertTrue(gpu_memory_fits(dict(gpu=1, gpu_gb=13.45), [held], 24, 0, 0.5))
 
     def test_paper_and_gate_agree(self):
         rng = random.Random(8)
         for _ in range(20000):
             jobs = [dict(id=i, gpu=1, gb=0, cpus=0, isolation="shared", state="running", gpu_gb=rng.uniform(1, 9),
-                         gpu_context_gb=rng.choice([0, 0.35]), gpu_peak_gb=rng.choice([None, rng.uniform(1, 12)]))
+                         gpu_context_gb=rng.choice([0, 0.35]), gpu_peak_gb=rng.choice([None, rng.uniform(1, 12)]),
+                         gpu_seen_gb=rng.choice([None, rng.uniform(1, 12)]))
                     for i in range(rng.randint(1, 5))]
-            job, active = dict(jobs[0], gpu_peak_gb=None), jobs[1:]
-            self.assertEqual(fits(job, active, dict(gpu_gb=23.5), 16), gpu_memory_fits(job, active, 24, 0, 0.5))
+            job, active, out = dict(jobs[0], gpu_peak_gb=None, gpu_seen_gb=None), jobs[1:], rng.choice([0, 0.3, 2])
+            paper = dict(gpu_gb=24 - max(0.5, out), gpu_covered=max(0, 0.5 - out))
+            self.assertEqual(fits(job, active, paper, 16), gpu_memory_fits(job, active, 24, out, 0.5))
 
 
 class StopTheTaker(SeparateBase):

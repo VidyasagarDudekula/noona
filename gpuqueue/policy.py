@@ -93,27 +93,31 @@ def amount(job, key):
     if key == "mem":
         return job["gb"] + gpu_memory_gb(job)
     if key == "gpu_gb":  # gpu_peak_gb is only known for a GPU with its own memory
-        return max(gpu_memory_gb(job), job.get("gpu_peak_gb") or 0)
+        return max(gpu_memory_gb(job), job.get("gpu_seen_gb") or 0, job.get("gpu_peak_gb") or 0)
     return job.get(key) or 0
 
 
 CONTEXT_GB = 0.35  # what a CUDA program holds beside what its framework reports: 0.1-0.35 measured on two cards
 
 
-def context_extra(jobs):
+def context_extra(jobs, covered_gb):
     """GPU memory kept for CUDA contexts that the declarations probably leave out (gpu_context_gb, set at submit unless
-    earlier runs showed that the declaration covers everything). One is covered by the reserve. Four jobs that together
-    declared the whole card were 1 GiB too many on an RTX 3090, and one of them died."""
+    earlier runs showed that the declaration covers everything). One of them may use covered_gb: what is left of the
+    reserve beside memory in use outside gpuq. Four jobs that together declared the whole card were 1 GiB too many on
+    an RTX 3090, and one of them died. A job alone pays nothing: what it forgets can only hurt itself."""
+    if len(jobs) < 2:
+        return 0.0
     extra = [max(0.0, (j.get("gpu_context_gb") or 0) - max(0.0, (j.get("gpu_peak_gb") or 0) - gpu_memory_gb(j)))
              for j in jobs]
-    return sum(extra) - max(extra, default=0.0)
+    return sum(extra) - min(max(extra, default=0.0), covered_gb)
 
 
 def fits(job, active, capacity, max_jobs):
     """A capacity key that is absent is unbounded (mem, gpu_gb: older callers pass gb/cpus/gpu only)."""
     return (len(active) < max_jobs and
             not any(conflict(job, other) for other in active) and
-            all(amount(job, k) + sum(amount(j, k) for j in active) + (context_extra(active + [job]) if k == "gpu_gb" else 0)
+            all(amount(job, k) + sum(amount(j, k) for j in active) + (
+                context_extra(active + [job], capacity.get("gpu_covered", math.inf)) if k == "gpu_gb" else 0)
                 <= capacity.get(k, math.inf) + 1e-8
                 for k in ("mem", "gb", "cpus", "gpu", "gpu_gb")))
 
@@ -262,8 +266,9 @@ def gpu_memory_fits(job, active, usable_gb, unlisted_gb, reserve_gb):
     """The memory gate of a GPU with its own memory. Nothing is guessed from host RAM: every active job counts with
     what it declared, or with the most its processes were ever seen to hold if that is more (any job, also one that
     asked for no GPU): it may take that again. unlisted_gb is in use by no listed process; the reserve is there for a little of it. No job has to wait for another one to load."""
-    claims = sum(max(gpu_memory_gb(j), j.get("gpu_seen_gb") or 0, j.get("gpu_peak_gb") or 0) for j in active)
-    return gpu_memory_gb(job) + claims + context_extra(active + [job]) + max(unlisted_gb, reserve_gb) <= usable_gb + 1e-8
+    claims = sum(amount(j, "gpu_gb") for j in active)
+    extra = context_extra(active + [job], max(0.0, reserve_gb - unlisted_gb))
+    return gpu_memory_gb(job) + claims + extra + max(unlisted_gb, reserve_gb) <= usable_gb + 1e-8
 
 
 OVER_GB, OVER_PART = 0.75, 0.05  # over by less than this is an honest mistake (a CUDA context is 0.3-0.6 GiB)

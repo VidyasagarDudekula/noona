@@ -146,7 +146,7 @@ On an x86 host the card has its own memory and the driver reports it per process
 - A running job counts with what it declared, or with the most its processes were seen to hold if that is more. While
   a job that passed its declaration is still growing, and for 60 s after, no other GPU job starts. Memory in use by no
   listed process counts too, and 0.5 GiB stays free. Every further job costs another 0.35 GiB, for the CUDA context
-  people leave out, unless earlier runs of the same command showed that its declaration covers everything.
+  people leave out, unless five earlier runs of the same command stayed at least that much below its declaration.
 - Nothing is worked out from host RAM, so jobs that fit together start together.
 - If the driver does not report a process's memory (`[N/A]`), it counts twice: nothing is over-admitted, but jobs may
   wait. If it does not report the card's memory, GPU jobs are refused at submit, or held, with the error.
