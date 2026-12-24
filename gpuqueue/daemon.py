@@ -17,7 +17,7 @@ import uuid
 
 from . import limits as limits_module
 from .backend import GIB, Systemd, Telemetry, atomic_json, dropin_affinity, sync_directory
-from .policy import ACTIVE, DEFAULTS, TERMINAL, choose, fits, memory_fits, rank, tighten_only, unmanaged_available, validate
+from .policy import ACTIVE, CONTEXT_GB, DEFAULTS, TERMINAL, choose, fits, memory_fits, rank, tighten_only, unmanaged_available, validate
 from .policy import gpu_left, gpu_loading, gpu_memory_fits, gpu_memory_gb, host_defaults, job_cpu_list, job_to_stop, undeclared_gpu
 from .store import Store
 
@@ -1199,6 +1199,9 @@ class Scheduler:
         # "Same workload again" (B7): cwd + argv only; name, owner, session and env are left out, and no
         # file is read (policy: hints never inspect workload content). A false match only holds a job.
         spec["workload_key"] = workload_key(spec["cwd"], spec["argv"])
+        if self.separate_memory and spec["gpu"]:
+            peaks = self.store.past_gpu_peaks(spec["workload_key"])
+            spec["gpu_context_gb"] = 0.0 if peaks and max(peaks) <= spec["gpu_gb"] else CONTEXT_GB
         # The files first: on a full disk this submission is refused and leaves no job behind that nobody knows of.
         identifier = uuid.uuid4().hex
         root = self.home / "jobs" / identifier

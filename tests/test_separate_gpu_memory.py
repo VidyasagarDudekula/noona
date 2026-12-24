@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from gpuqueue import backend, daemon
 from gpuqueue.backend import atomic_json
-from gpuqueue.policy import gpu_memory_fits, host_defaults, job_to_stop
+from gpuqueue.policy import fits, gpu_memory_fits, host_defaults, job_to_stop
 from tests.test_crash_gates import CrashGateBase, FakeBackend, FakeTelemetry, request
 
 
@@ -96,6 +96,35 @@ class SmallMachine(SeparateBase):
         for _ in range(12):
             self.tick(s)
         self.assertEqual({s.store.get(j["id"])["state"] for j in jobs}, {"running"})
+
+
+class ForgottenContext(SeparateBase):
+    def start(self, s, *sizes, **more):
+        jobs = [self.gpu(s, f"j{i}", gb, **more) for i, gb in enumerate(sizes)]
+        for _ in range(len(sizes) + 1):
+            self.tick(s)
+        return [s.store.get(j["id"])["state"] for j in jobs].count("running")
+
+    def test_four_jobs_that_declare_the_whole_card_do_not_all_start(self):
+        self.assertEqual(self.start(self.scheduler(), *[23.5 / 4] * 4), 3)
+
+    def test_a_job_may_still_have_the_whole_card(self):
+        self.assertEqual(self.start(self.scheduler(), 23.5), 1)
+
+    def test_proven_sizes_cost_nothing_extra(self):
+        s = self.scheduler()
+        done = self.gpu(s, "same", 23.5 / 4)
+        s.store.update(s.store.get(done["id"]), state="succeeded", gpu_peak_gb=5.8)
+        self.assertEqual(self.start(s, *[23.5 / 4] * 4), 4)
+
+    def test_paper_and_gate_agree(self):
+        rng = random.Random(8)
+        for _ in range(20000):
+            jobs = [dict(id=i, gpu=1, gb=0, cpus=0, isolation="shared", state="running", gpu_gb=rng.uniform(1, 9),
+                         gpu_context_gb=rng.choice([0, 0.35]), gpu_peak_gb=rng.choice([None, rng.uniform(1, 12)]))
+                    for i in range(rng.randint(1, 5))]
+            job, active = dict(jobs[0], gpu_peak_gb=None), jobs[1:]
+            self.assertEqual(fits(job, active, dict(gpu_gb=23.5), 16), gpu_memory_fits(job, active, 24, 0, 0.5))
 
 
 class StopTheTaker(SeparateBase):
