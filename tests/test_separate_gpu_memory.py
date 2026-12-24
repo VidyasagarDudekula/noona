@@ -195,14 +195,16 @@ class StopTheTaker(SeparateBase):
             self.assertEqual(self.states(s, jobs), ["succeeded", "running"], late)
 
     def test_its_own_exit_code_stands(self):
-        for code, wanted in ((7, 7), (-15, 125)):
+        for code, wanted in ((7, 7), (143, 143), (None, 125)):
             s, jobs = self.run_jobs(5, 12)
             self.hold(s, jobs[0], 14); self.hold(s, jobs[1], 2)
             self.tick(s); self.tick(s)
             self.assertEqual(s.store.get(jobs[0]["id"])["state"], "stopping")
-            atomic_json(self.home / "jobs" / jobs[0]["id"] / "result.json", dict(exit_code=code))
+            if code is not None:
+                atomic_json(self.home / "jobs" / jobs[0]["id"] / "result.json", dict(exit_code=code))
             self.tick(s)
-            self.assertEqual(s.store.get(jobs[0]["id"])["exit_code"], wanted)
+            done = s.store.get(jobs[0]["id"])
+            self.assertEqual((done["exit_code"], "stopped by gpuq" in done["reason"]), (wanted, code != 7))
 
     def test_memory_of_a_job_that_never_stops_is_not_counted_as_coming_back(self):
         jobs = [dict(id=0, state="stopping", gpu=10, gpu_gb=4, gpu_seen_gb=12),

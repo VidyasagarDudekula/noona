@@ -137,6 +137,18 @@ class OneBadJob(SchedulerCase):
         self.tick()
         self.assertEqual(self.state(bad), "succeeded")
 
+    def test_inspect_fails_only_after_another_job_was_stopped(self):
+        bad, good = self.two()
+        inspect, stop, broken = self.s.backend.inspect, self.s.backend.stop, []
+        self.s.backend.stop = lambda job: broken.append(1) or stop(job)
+
+        def late(job):
+            if broken and job["id"] == bad["id"]:
+                raise RuntimeError("boom")
+            return inspect(job)
+        self.s.backend.inspect = late
+        self.check(bad, good)
+
     def test_when_nothing_can_be_checked_nothing_starts(self):
         self.two()
 
@@ -165,6 +177,13 @@ class CrashWhileOnlyWaiting(SchedulerCase):
 
     def test_a_waiting_gpu_job_is_held(self):
         self.assertEqual(self.after_reboot(), ("queued", True))
+
+    def test_a_daemon_death_before_the_hold_is_stored_does_not_lose_it(self):
+        with patch.object(self.s, "enter_safe_mode", side_effect=RuntimeError("killed")):
+            with self.assertRaises(RuntimeError):
+                self.after_reboot()
+        self.s.detect_unclean_end()
+        self.assertTrue(self.s.safe_mode)
 
     def test_not_after_an_orderly_reboot(self):
         self.assertEqual(self.after_reboot(clean=True), ("running", False))
@@ -209,6 +228,12 @@ class ExclusiveAside(SchedulerCase):
         self.s.host_quiet_since -= 61
         self.tick()
         self.assertEqual(self.state(self.alone), "running")
+
+    def test_its_turn_comes_back_although_another_job_was_next_meanwhile(self):
+        self.later(1900)
+        self.s.reserved = self.endless["id"]
+        self.later(daemon_module.ASIDE)
+        self.assertEqual(self.s.reserved, self.alone["id"])
 
     def test_waiting_for_jobs_that_end_in_time_does_not_count(self):
         self.later(1900)

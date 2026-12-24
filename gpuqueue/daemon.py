@@ -268,7 +268,6 @@ class Scheduler:
         active = [j for j in self.store.unfinished() if j["state"] in ACTIVE]
         rebooted = [j for j in active if j.get("boot") != self.boot]
         previous_boot = self.store.meta("daemon_boot")
-        self.store.meta("daemon_boot", self.boot)
         # Nothing ran, but heavy jobs waited: after a crash those must not start by themselves either.
         waiting = previous_boot not in (None, self.boot) and any(
             j["state"] == "queued" and (j["gpu"] > 0 or j["gb"] > self.big_gb()) for j in self.store.unfinished())
@@ -289,6 +288,7 @@ class Scheduler:
             self.warnings.append(dict(time=time.time(), warning=text, jobs=[j["id"] for j in active]))
             for job in active:
                 self.store.update(job, "warning")
+        self.store.meta("daemon_boot", self.boot)  # last: if the daemon dies before the hold is stored, the next start sees the reboot
 
     def marker_not_at_boot_end(self, record):
         """X3. None if the clean-shutdown record was written within CLEAN_MARKER_MAX_AGE_SECONDS of
@@ -656,6 +656,7 @@ class Scheduler:
             self.aside = (head["id"], now)
         elapsed = (now - self.aside[1]) % (QUIET_TRY + ASIDE)
         if elapsed < QUIET_TRY:
+            self.reserved = head["id"]  # its turn again, whoever was next meanwhile
             if active and all(j["max_seconds"] > 0 and not j.get("ending") for j in active):
                 self.aside = (head["id"], now)  # still draining: the clock starts when that is done
             return None
@@ -805,7 +806,10 @@ class Scheduler:
         # would look like GPU memory it had allocated.
         for job, info in zip(active, infos):
             if stopped and info:  # {}: could not be checked just now
-                info = self.backend.inspect(job)
+                try:
+                    info = self.backend.inspect(job)
+                except Exception as exc:  # as in reconcile above: its memory is unknown, the others go on
+                    self.job_error, info = f"{type(exc).__name__}: {exc}", {}
             # N2: an unreadable MemoryCurrent ("[not set]", empty, or systemd's UINT64_MAX) is unknown,
             # not 0; policy then credits no GPU fall and counts the job's whole gb.
             memory = info.get("MemoryCurrent", "")
@@ -854,10 +858,8 @@ class Scheduler:
                     code = json.loads(result_path.read_text())["exit_code"]
                 except (OSError, ValueError, KeyError):
                     code = None
-                if code is None or code in (-15, -9, 143, 137):  # ended by gpuq's stop
-                    self.finish(job, "failed", 125, job["stop_reason"])
-                else:
-                    self.finish(job, "succeeded" if code == 0 else "failed", code, "command exited")
+                self.finish(job, "succeeded" if code == 0 else "failed", 125 if code is None else code,
+                            job["stop_reason"] if code in (None, -15, -9, 143, 137) else "command exited")
             else:
                 self.finish(job, "cancelled", 130, "cancelled by request")
             return None
