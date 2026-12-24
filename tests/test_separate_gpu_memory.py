@@ -56,6 +56,48 @@ class SeparateBase(CrashGateBase):
         s.telemetry.held["/job-" + job["id"]] = gb
 
 
+class SizeHint(SeparateBase):
+    def past(self, s, peaks, state="succeeded"):
+        for peak in peaks:
+            job = self.gpu(s, "train", 20)
+            s.store.update(s.store.get(job["id"]), state=state, gpu_peak_gb=peak)
+
+    def test_suggests_a_size_only_after_enough_good_runs(self):
+        s = self.scheduler()
+        self.past(s, [6, 6.2, 6.1, 5.9])
+        self.past(s, [1] * 9, state="failed")
+        self.assertNotIn("size_hint", self.gpu(s, "train", 20))
+        self.past(s, [6])
+        job = self.gpu(s, "train", 20)
+        self.assertEqual(job["size_hint"], dict(gpu_gb=7.5, runs=5, highest_gb=6.2))
+        self.assertEqual(s.store.get(job["id"])["gpu_gb"], 20)  # a suggestion: the declaration stands
+        self.assertNotIn("size_hint", self.gpu(s, "train", 8))
+        self.assertNotIn("size_hint", self.gpu(s, "other", 20, argv=["other"]))
+
+
+class SmallMachine(SeparateBase):
+    def test_reserves_scale_with_the_machine(self):
+        self.assertEqual([host_defaults(True, 64, n)["reserve_cpus"] for n in (2, 4, 16, 128)], [0.25, 0.5, 2, 2])
+        self.assertEqual(host_defaults(True, 64, 8)["max_jobs"], 16)
+        for spark in (host_defaults(False, 120, 20), host_defaults(False, 120, 2)):
+            self.assertEqual((spark["reserve_cpus"], spark["max_jobs"], spark["reserve_gb"]), (2.0, 4, 12.0))
+
+    def test_a_two_core_machine_works_and_the_default_cpu_limit_fits_it(self):
+        real = Card.sample
+        with patch.object(Card, "sample", lambda c, groups: dict(real(c, groups), cpus=2)), \
+                patch.object(Card, "host", lambda c: dict(total_gb=16, available_gb=14, cpus=2, cpu_busy_percent=0), create=True):
+            s = self.scheduler()
+            job = self.gpu(s, "a", 5, cpus=None)
+            self.assertEqual(job["cpus"], 1.75)
+
+    def test_ten_small_jobs_share_a_big_card(self):
+        s = self.scheduler()
+        jobs = [self.gpu(s, f"j{i}", 2, cpus=0.5) for i in range(10)]
+        for _ in range(12):
+            self.tick(s)
+        self.assertEqual({s.store.get(j["id"])["state"] for j in jobs}, {"running"})
+
+
 class Admission(SeparateBase):
     def test_jobs_that_fit_the_card_start_without_waiting_for_loading(self):
         s = self.scheduler()

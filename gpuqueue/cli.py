@@ -27,7 +27,8 @@ GUIDE = """GPUQ agent contract (same Linux account, any repository)
 7. Jobs survive client disconnect/daemon restart. Ctrl-C detaches; cancel ID stops.
    Do not cancel another owner's work. A failed command is never retried automatically.
 8. --after ID runs only after success. --key KEY deduplicates an identical submission.
-9. Check measurement_valid and interference in the receipt before using timings.
+9. Use timings only when measurement_valid is true in the receipt. null (None): a shared job, never
+   protected from company. false: something disturbed it, see interference.
    Exit 78 means the command succeeded but an exclusive measurement was tainted.
 These are resource/lifecycle rules. The queue does not judge workload content.
 A waiting CLI can signal completion to its caller; waking a chat needs host support.
@@ -81,7 +82,7 @@ def gpu_request(args, isolation):
 
 def exit_status(job):
     code = job["exit_code"]
-    if code == 0 and not job["measurement_valid"]:
+    if code == 0 and job["measurement_valid"] is False:
         return 78
     if code is None:
         return 125
@@ -117,10 +118,13 @@ def wait_job(home, identifier, stream=False, json_output=False, notices=()):
         print(f"[gpuq] DONE {job['name']} id={identifier} state={job['state']} "
               f"exit={job['exit_code']} measurement_valid={job['measurement_valid']} "
               f"reason={job['reason']}", file=sys.stderr if stream else sys.stdout)
+        if job.get("left_running"):
+            print("[gpuq] the command ended but left programs running; they were stopped. Let the command wait for them",
+                  file=sys.stderr)
         peak, asked = job.get("gpu_peak_gb"), job.get("gpu_gb") or 0
         if peak and asked > 1.25 * peak + 0.5:
             print(f"[gpuq] highest GPU memory sampled: {peak:g} of the {asked:g} GiB it reserved. A smaller --gpu-gb lets "
-                  "more jobs run beside it; leave room, a short peak between samples is not seen", file=sys.stderr)
+                  "more jobs run beside it, but it is read every 2 s: a shorter peak is not in it, so leave room", file=sys.stderr)
     return exit_status(job)
 
 
@@ -136,7 +140,7 @@ def parser():
         p.add_argument("--session", default=os.environ.get("GPUQ_SESSION", ""))
         p.add_argument("--project", default=os.environ.get("GPUQ_PROJECT", str(Path.cwd())))
         p.add_argument("--gb", type=float, default=12, help="peak CPU + cache memory in GiB (GPU memory: --gpu-gb)")
-        p.add_argument("--cpus", type=float, default=4)
+        p.add_argument("--cpus", type=float, default=None, help="CPU limit (default 4, or all a smaller machine offers)")
         p.add_argument("--gpu-share", type=float, default=None,
                        help="ask for the GPU: admission share 1..100 (default: no GPU)")
         p.add_argument("--gpu-gb", type=float, default=None,
@@ -240,7 +244,21 @@ def main(argv=None):
                            gb=args.gb, gpu_gb=args.gpu_gb, cpus=args.cpus, gpu=gpu, isolation=isolation,
                            max_seconds=args.max_min * 60, after=args.after, key=args.key or uuid.uuid4().hex,
                            notices=notices)
-            job = rpc(home, request)
+            try:
+                job = rpc(home, request)
+            except (OSError, json.JSONDecodeError):
+                print(f"[gpuq] no answer, so the job may or may not be queued. Repeat the same command with --key "
+                      f"{request['key']}: it is never queued twice", file=sys.stderr)
+                raise
+            if job.get("repeated"):
+                print(f"[gpuq] this --key was used before: nothing new was queued. Job {job['id']} is {job['state']}; "
+                      "use a new --key to run it again", file=sys.stderr)
+            hint = job.get("size_hint")
+            if hint:
+                print(f"[gpuq] the last {hint['runs']} good runs of this command used at most {hint['highest_gb']:g} GiB of GPU "
+                      f"memory; --gpu-gb {hint['gpu_gb']:g} might do and lets more jobs run beside it. It is read every 2 s: a shorter "
+                      "peak (a validation step, a checkpoint) is not in it. Keep yours if that is possible, or if this run "
+                      "is bigger (data, batch size, model)", file=sys.stderr)
             for notice in notices:
                 print(f"[gpuq] {notice}", file=sys.stderr)
             if args.action == "submit":

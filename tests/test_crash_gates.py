@@ -448,10 +448,12 @@ GPU_POLICY = dict(max_gpu_job_cpu_gb=16, max_job_gpu_gb=80, max_total_gb=100)
 class FakeChild:
     """Stands in for the job process inside the real worker; nothing is executed."""
     def __init__(self):
-        self.stdout = io.BytesIO(b"")
+        self.stdout = open(os.devnull, "rb")
 
-    def wait(self):
+    def poll(self):
         return 0
+
+    wait = poll
 
 
 class B2GpuMemoryDeclaredPerTerm(CrashGateBase):

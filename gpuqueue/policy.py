@@ -25,13 +25,16 @@ TIGHTEN_ONLY = dict(reserve_gb="floor", reserve_gpu_gb="floor", reserve_cpus="fl
                     max_jobs="ceiling", host_idle_percent="ceiling")
 
 
-def host_defaults(separate_memory, total_gb):
+def host_defaults(separate_memory, total_gb, cpus=None):
     """DEFAULTS for this host. The 12 GiB kept back suits a host whose RAM is also the GPU's memory (a tenth of a
     DGX Spark). With a card that has its own memory it is a tenth of the RAM, at least 2 and at most 12 GiB:
-    otherwise a 16 GiB machine could run almost nothing."""
+    otherwise a 16 GiB machine could run almost nothing. CPUs likewise: an eighth, at most 2 (with 2 kept back a
+    4-core machine ran one or two jobs, a 2-core machine none). And up to 16 jobs at once: there the memory of each
+    job is read, so memory, CPUs and GPU share are the real limits; 4 would leave a big card half empty."""
     if not separate_memory or total_gb is None:
         return dict(DEFAULTS)
-    return dict(DEFAULTS, reserve_gb=min(DEFAULTS["reserve_gb"], max(2.0, total_gb / 10)))
+    return dict(DEFAULTS, reserve_gb=min(DEFAULTS["reserve_gb"], max(2.0, total_gb / 10)), max_jobs=16,
+                reserve_cpus=min(DEFAULTS["reserve_cpus"], cpus / 8) if cpus else DEFAULTS["reserve_cpus"])
 
 
 def tighten_only(config, defaults=DEFAULTS):
@@ -142,6 +145,14 @@ def choose(queued, active, capacity, config, now, reserved_id=None, monotonic_no
     # Exclusive jobs form a drain barrier. No new workload can spoil their quiet window.
     if head["isolation"] != "shared":
         return None, head["id"], "draining for exclusive job"
+    # A job that is being stopped may take for ever (a process stuck in the kernel). Its place is the head's, but what
+    # is left beside the two is free for others.
+    staying = [j for j in active if not j.get("ending")]
+    if len(staying) < len(active):
+        for job in ordered:
+            if (job["id"] != head["id"] and job["isolation"] == "shared" and fits(job, active, capacity, config["max_jobs"])
+                    and fits(head, staying + [job], capacity, config["max_jobs"])):
+                return job, head["id"], "fits beside the reserved job, which waits for a job to stop"
     runtime_now = now if monotonic_now is None else monotonic_now
     deadline = reservation_time(head, active, capacity, config, runtime_now)
     if deadline is not None:

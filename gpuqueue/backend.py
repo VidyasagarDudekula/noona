@@ -34,6 +34,7 @@ class Systemd:
     def __init__(self, home):
         self.home = Path(home)
         self.entry = Path(__file__).resolve().parent.parent / "gpuq.py"
+        self.stopping = set()  # jobs asked to stop that had not ended at once
         self.cpu_affinity = None  # set by the daemon: policy.job_cpu_list (off the watchdogd CPU)
 
     def unit(self, job):
@@ -79,22 +80,34 @@ class Systemd:
             raise RuntimeError(result.stderr.strip() or "systemd start failed")
 
     def stop(self, job):
-        result = command(["systemctl", "--user", "stop", self.unit(job)], timeout=20)
+        """Asks systemd to stop the job; True once nothing of it is left. False: not yet, ask again at the next
+        poll. It may take 10 s, or for ever (a process stuck in the kernel), and the caller holds the scheduler's
+        lock: waiting here would freeze status, cancel and every other job. A normal end takes milliseconds."""
+        unit = self.unit(job)
+        result = command(["systemctl", "--user", "stop", "--no-block", unit])
         if result.returncode:
             info = self.inspect(job)
             if info.get("LoadState") != "not-found":
                 raise RuntimeError(f"cannot stop service: {result.stderr.strip()}")
-        info = self.inspect(job)
-        if info.get("ActiveState") in ("active", "activating", "deactivating"):
-            raise RuntimeError("service cgroup has not stopped")
+        deadline = time.monotonic() + (0 if job["id"] in self.stopping else 0.3)
+        self.stopping.add(job["id"])
+        while True:
+            info = self.inspect(job)
+            if info.get("ActiveState") not in ("active", "activating", "deactivating"):
+                break
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.03)
         # Explicitly verify descendants are gone before releasing the reservation.
         group = info.get("ControlGroup")
         if group:
             root = Path("/sys/fs/cgroup") / group.lstrip("/")
             for procs in root.rglob("cgroup.procs") if root.exists() else []:
                 if procs.read_text().strip():
-                    raise RuntimeError("service still has descendant processes")
-        command(["systemctl", "--user", "reset-failed", self.unit(job)])
+                    return False
+        command(["systemctl", "--user", "reset-failed", unit])
+        self.stopping.discard(job["id"])
+        return True
 
 
 def parse_cpus(text):

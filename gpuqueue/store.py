@@ -23,6 +23,7 @@ class Store:
         ''')
         self.db.executescript("""
           CREATE INDEX IF NOT EXISTS job_state ON jobs(json_extract(data, '$.state'));
+          CREATE INDEX IF NOT EXISTS job_workload ON jobs(json_extract(data, '$.workload_key'));
           CREATE INDEX IF NOT EXISTS event_owner ON events(owner, seq);
           CREATE INDEX IF NOT EXISTS event_session ON events(session, seq);
           CREATE INDEX IF NOT EXISTS event_job ON events(job_id, seq);
@@ -52,14 +53,22 @@ class Store:
             raise ValueError("job not found or ambiguous; use its immutable ID")
         return matches[0]
 
+    def past_gpu_peaks(self, workload_key, limit=20):
+        """The highest GPU memory seen in each of the last successful runs of the same command in the same folder."""
+        return [row[0] for row in self.db.execute(
+            "SELECT json_extract(data, '$.gpu_peak_gb') FROM jobs WHERE json_extract(data, '$.workload_key')=? AND "
+            "json_extract(data, '$.state')='succeeded' AND json_extract(data, '$.gpu_peak_gb')>0 ORDER BY rowid DESC LIMIT ?",
+            (workload_key, limit))]
+
     def keyed(self, key):
         row = self.db.execute("SELECT job_id FROM keys WHERE key=?", (key,)).fetchone() if key else None
         return self.get(row[0]) if row else None
 
-    def insert(self, spec, key=None):
-        job = dict(spec, id=uuid.uuid4().hex, state="queued", submitted=time.time(),
+    def insert(self, spec, key=None, identifier=None):
+        job = dict(spec, id=identifier or uuid.uuid4().hex, state="queued", submitted=time.time(),
                    started=None, ended=None, exit_code=None, reason="queued",
-                   measurement_valid=True, interference=[])
+                   # None: a shared job may have had company, so its timings were never protected
+                   measurement_valid=None if spec.get("isolation") == "shared" else True, interference=[])
         with self.db:
             self.db.execute("INSERT INTO jobs VALUES (?,?)", (job["id"], json.dumps(job)))
             if key:

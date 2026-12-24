@@ -48,7 +48,7 @@ gpuq run --name bandwidth --project kernels --owner agent-two --session test-4 \
   --gb 8 --cpus 4 --exclusive --gpu-share 100 --max-min 5 -- ./benchmark
 
 # GPU alone, while CPU-only jobs may coexist.
-gpuq submit --name gpu-alone --gb 16 --cpus 4 --isolation gpu -- ./experiment
+gpuq submit --name gpu-alone --gb 16 --cpus 4 --isolation gpu --gpu-gb 20 -- ./experiment
 
 # CPU data preparation may run alongside shared or GPU-exclusive jobs.
 gpuq submit --name prepare --gb 4 --cpus 2 --cpu-only -- ./prepare-data
@@ -101,7 +101,7 @@ gpuq events --project my-project --owner agent-one --session task-123 \
 ```
 
 Events are JSON lines with a durable increasing `seq`, immutable `id`, project,
-owner, session, state, `terminal`, raw `exit_code` and `measurement_valid`.
+owner, session, state, `terminal`, raw `exit_code` and `measurement_valid` (null for a shared job: never measured alone).
 Persist the cursor **after** handling the event. Delivery is replayable; deduplicate
 by `seq`. Filters combine with AND. An empty session is an ordinary exact value,
 not a wildcard. Omitted filters match all values. `--once-terminal` returns after

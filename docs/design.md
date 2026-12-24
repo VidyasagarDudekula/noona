@@ -117,6 +117,17 @@ telemetry staleness limit, so GPU admissions may wait for a fresh sample.
 measurement. Changing quiet-window settings changes measurement quality, not
 which commands are allowed.
 
+The values above are for a host whose GPU shares its RAM. With a GPU that has its own memory the defaults follow the
+machine: a tenth of the RAM (2 to 12 GiB) and an eighth of the CPUs (at most 2) are kept back, and up to 16 jobs run at once.
+
+## A job that cannot start or will not stop
+
+When something outside gpuq stops the next job in line (a program on the GPU, RAM in use elsewhere), others may pass it:
+CPU jobs that leave its place free, at any time; other shared jobs only if their time limit ends inside the current
+window of 5 minutes, then 20 minutes, then 4 hours. At the end of each window the blocked job has the first turn.
+Nothing passes an exclusive job. A job that is being stopped keeps its memory until its last process is gone, and
+nobody else waits for that. Programs a command leaves running are stopped 30 s after it ends.
+
 ## GPUs with their own memory
 
 On an x86 host the card has its own memory and the driver reports it per process. There:

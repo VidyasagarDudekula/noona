@@ -23,9 +23,15 @@ class SystemdTests(unittest.TestCase):
 
     def tearDown(self):
         try:
-            self.backend.stop(self.job)
+            self.stop()
         finally:
             self.tmp.cleanup()
+
+    def stop(self):
+        deadline = time.monotonic() + 20
+        while not self.backend.stop(self.job):
+            self.assertLess(time.monotonic(), deadline, "the job did not stop")
+            time.sleep(0.1)
 
     def start(self, script, log_bytes=1024):
         atomic_json(self.root / "manifest.json", dict(argv=[sys.executable, "-c", script],
@@ -42,14 +48,13 @@ class SystemdTests(unittest.TestCase):
         self.fail("worker did not produce a receipt")
 
     def test_output_exit_code_and_log_cap(self):
-        self.start("import os,sys; assert os.environ['CUDA_VISIBLE_DEVICES']==''; print('x'*10000); sys.exit(7)")
+        self.start("import os,sys; assert os.environ['CUDA_VISIBLE_DEVICES']==''; import time; time.sleep(1); print('x'*10000); sys.exit(7)")
+        self.assertTrue(self.backend.inspect(self.job)["ControlGroup"].startswith("/user.slice/"))
         result = self.result()
         self.assertEqual(result["exit_code"], 7)
         self.assertTrue(result["log_truncated"])
         self.assertLess((self.root / "output.log").stat().st_size, 1200)
-        info = self.backend.inspect(self.job)
-        self.assertTrue(info["ControlGroup"].startswith("/user.slice/"))
-        self.backend.stop(self.job)
+        self.stop()
 
     def test_timeout_kills_detached_descendants(self):
         self.job["max_seconds"] = 1
@@ -63,7 +68,7 @@ class SystemdTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(info.get("Result"), "timeout")
         pid = int((Path(self.tmp.name) / "child.pid").read_text())
-        self.backend.stop(self.job)
+        self.stop()
         stat = Path(f"/proc/{pid}/stat")
         self.assertTrue(not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z")
 
@@ -75,7 +80,7 @@ class SystemdTests(unittest.TestCase):
         while not path.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         pid = int(path.read_text())
-        self.backend.stop(self.job)
+        self.stop()
         stat = Path(f"/proc/{pid}/stat")
         self.assertTrue(not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z")
 
