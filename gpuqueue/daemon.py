@@ -18,7 +18,7 @@ import uuid
 from . import limits as limits_module
 from .backend import GIB, Systemd, Telemetry, atomic_json, dropin_affinity
 from .policy import ACTIVE, DEFAULTS, TERMINAL, choose, fits, memory_fits, rank, tighten_only, unmanaged_available, validate
-from .policy import gpu_left, gpu_loading, gpu_memory_fits, gpu_memory_gb, host_defaults, job_cpu_list, undeclared_gpu
+from .policy import gpu_left, gpu_loading, gpu_memory_fits, gpu_memory_gb, host_defaults, job_cpu_list, job_to_stop, undeclared_gpu
 from .store import Store
 
 # Telemetry (nvidia-smi) never runs under the scheduler lock. One sampler thread makes the
@@ -141,6 +141,7 @@ class Scheduler:
         self.gpu_usable = None  # GiB on such a GPU, from the first good sample
         self.gpu_outside = 0.0  # GiB of it that something outside gpuq keeps in use (read_gpu_use)
         self.last_end_mono = -math.inf
+        self.taker_seen = (None, None)  # stop_memory_taker: job id found on the last reading, that reading's time
         self.load_seen = {}  # settled(): job id -> (GiB it was seen to take, since when no more)
         self.blocked = None  # (job id, window start, window number) while live conditions block the head (pass_blocked)
         self.ended_gb, self.last_unmanaged = 0.0, None  # settle_leftovers
@@ -647,7 +648,7 @@ class Scheduler:
     def read_gpu_use(self, active):
         """A GPU with its own memory: what each job's processes hold (gpu_seen_gb; not reported = 0, and then part of
         the sample's gpu_unlisted_gb), the most seen so far (gpu_peak_gb, a sample every poll, so a short peak can be
-        missed), and a flag on a job that takes more than it declared. No job is stopped."""
+        missed), and a flag on a job that takes more than it declared."""
         if not self.separate_memory:
             return
         if self.sample["gpu_ok"]:
@@ -667,8 +668,33 @@ class Scheduler:
             if (job["gpu"] and seen > declared + 0.05
                     and not any(f.startswith("GPU memory over") for f in job.get("flags") or [])):
                 note = (f"GPU memory over the declared {declared:g} GiB: {seen:.1f} GiB seen. Declare more with --gpu-gb "
-                        "next time (PyTorch's own numbers leave out the 0.3-0.6 GiB of the CUDA context). Not stopped.")
+                        "next time (PyTorch's own numbers leave out the 0.3-0.6 GiB of the CUDA context).")
                 self.store.update(job, "flagged", flags=(job.get("flags") or []) + [note])
+
+    def stop_memory_taker(self, active):
+        """policy.job_to_stop, on readings that account for every process. config stop_over_gpu=0: only flag it.
+        Two GPU calls make one reading, and a job that grows between them looks short of what it already has: so only
+        a job found on two readings in a row is stopped."""
+        if self.sample_mono == self.taker_seen[1]:  # still the same reading
+            return
+        found = None
+        if (self.separate_memory and self.config["stop_over_gpu"] and self.sample["gpu_ok"]
+                and self.sample.get("gpu_memory_complete", True)):
+            found = job_to_stop(active, self.sample["gpu_usable_gb"], self.sample["gpu_unlisted_low_gb"])
+        before, self.taker_seen = self.taker_seen[0], (found and found[0]["id"], self.sample_mono)
+        if not found or found[0]["id"] != before:
+            return
+        job, missing = found
+        if (self.home / "jobs" / job["id"] / "result.json").exists():  # it has just ended by itself
+            return
+        most, declared = max(job["gpu_seen_gb"], job.get("gpu_peak_gb") or 0), gpu_memory_gb(job)
+        ask = min(math.ceil(most + 0.5), math.floor(10 * self.gpu_room()) / 10)
+        why = (f"stopped by gpuq: it held {job['gpu_seen_gb']:.1f} GiB of GPU memory but declared {declared:g}, and other "
+               f"running jobs were {missing:.1f} GiB short of what they declared. Submit it again with "
+               + ("" if job["gpu"] else "--gpu-share N ") + f"--gpu-gb {ask:g}")
+        print(f"job {job['id']} {why}", flush=True)
+        self.store.update(job, "stopping", state="stopping", reason=why, stop_reason=why)
+        self.request_tick()
 
     def current_sample(self, groups):
         health = self.telemetry_health()
@@ -747,7 +773,14 @@ class Scheduler:
                     continue
             if job["state"] == "stopping":
                 self.hand_over_gpu_left(job, jobs)
-                self.finish(job, "cancelled", 130, "cancelled by request")
+                if job.get("stop_reason"):
+                    try:  # it may have ended well in the same moment: then that is its result
+                        well = json.loads(result_path.read_text())["exit_code"] == 0
+                    except (OSError, ValueError, KeyError):
+                        well = False
+                    self.finish(job, *(("succeeded", 0, "command exited") if well else ("failed", 125, job["stop_reason"])))
+                else:
+                    self.finish(job, "cancelled", 130, "cancelled by request")
                 continue
             if result_path.exists():
                 result = json.loads(result_path.read_text())
@@ -876,6 +909,7 @@ class Scheduler:
         self.settle_leftovers(active)
         self.flag_undeclared_gpu_use(active)
         self.read_gpu_use(active)
+        self.stop_memory_taker(active)
         self.legacy = self.legacy_jobs()
         now = time.time()
         monotonic_now = time.monotonic()

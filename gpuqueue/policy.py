@@ -6,7 +6,7 @@ ACTIVE = {"starting", "running", "stopping"}
 DEFAULTS = dict(reserve_gb=12.0, reserve_gpu_gb=0.5, reserve_cpus=2.0, max_jobs=4,
                 quiet_seconds=60.0, aging_seconds=300.0,
                 cleanup_seconds=15.0, poll_seconds=2.0, log_mb=32,
-                host_idle_percent=10.0)
+                host_idle_percent=10.0, stop_over_gpu=1)
 # X1: config.json is writable by any process of this account, so a key that
 # loosens a safety check may only TIGHTEN against the built-in default, as the user policy may only
 # tighten the owner's limits. "floor": a smaller value loosens; "ceiling": a larger value loosens.
@@ -251,6 +251,29 @@ def gpu_memory_fits(job, active, usable_gb, unlisted_gb, reserve_gb):
     asked for no GPU): it may take that again. unlisted_gb is in use by no listed process; the reserve is there for a little of it. No job has to wait for another one to load."""
     claims = sum(max(gpu_memory_gb(j), j.get("gpu_seen_gb") or 0, j.get("gpu_peak_gb") or 0) for j in active)
     return gpu_memory_gb(job) + claims + max(unlisted_gb, reserve_gb) <= usable_gb + 1e-8
+
+
+OVER_GB, OVER_PART = 0.75, 0.05  # over by less than this is an honest mistake (a CUDA context is 0.3-0.6 GiB)
+
+
+def job_to_stop(active, usable_gb, unlisted_gb):
+    """A GPU with its own memory: (job, GiB missing) if a job took so much more than it declared that what the others
+    declared and have not taken yet is no longer free, else None. The one furthest over its declaration goes. Without
+    this the next one to allocate dies, usually the job that kept to its word. Never a job inside its declaration, and
+    nobody while the others still have their room. What a job that is already being stopped holds counts as free, so
+    one stop is not followed by another before its memory is back."""
+    if any(undeclared_gpu(j) for j in active):  # from an older release: nobody knows what it was promised
+        return None
+    seen = {j["id"]: j.get("gpu_seen_gb") or 0 for j in active}
+    staying = [j for j in active if j["state"] != "stopping" and not j.get("ending")]
+    over = {j["id"]: seen[j["id"]] - gpu_memory_gb(j) for j in staying}
+    takers = [j for j in staying if over[j["id"]] > max(OVER_GB, OVER_PART * gpu_memory_gb(j))]
+    if not takers:
+        return None
+    worst = max(takers, key=lambda j: over[j["id"]])
+    promised = sum(max(0.0, -gb) for gb in over.values())
+    free = max(0.0, usable_gb - unlisted_gb - sum(seen[j["id"]] for j in staying))
+    return (worst, promised - free) if promised > free + 0.05 else None
 
 
 def memory_fits(job, active, available_gb, reserve_gb, separate_memory=False):

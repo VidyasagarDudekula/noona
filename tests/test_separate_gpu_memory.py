@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from gpuqueue import backend, daemon
 from gpuqueue.backend import atomic_json
-from gpuqueue.policy import gpu_memory_fits, host_defaults
+from gpuqueue.policy import gpu_memory_fits, host_defaults, job_to_stop
 from tests.test_crash_gates import CrashGateBase, FakeBackend, FakeTelemetry, request
 
 
@@ -96,6 +96,132 @@ class SmallMachine(SeparateBase):
         for _ in range(12):
             self.tick(s)
         self.assertEqual({s.store.get(j["id"])["state"] for j in jobs}, {"running"})
+
+
+class StopTheTaker(SeparateBase):
+    """24 GiB card: a job over its declaration is stopped only when others would miss what they declared."""
+    def run_jobs(self, *declared, **more):
+        s = self.scheduler()
+        jobs = [self.gpu(s, f"j{i}", gb, **more) for i, gb in enumerate(declared)]
+        for _ in declared:
+            self.tick(s)
+        self.assertEqual({s.store.get(j["id"])["state"] for j in jobs}, {"running"})
+        return s, jobs
+
+    def states(self, s, jobs):
+        for _ in range(3):
+            self.tick(s)
+        return [s.store.get(j["id"])["state"] for j in jobs]
+
+    def test_the_taker_is_stopped_before_the_honest_job_runs_out(self):
+        s, (taker, honest) = self.run_jobs(5, 12)
+        self.hold(s, taker, 14); self.hold(s, honest, 2)  # 8 free, 10 still promised
+        self.assertEqual(self.states(s, (taker, honest)), ["failed", "running"])
+        done = s.store.get(taker["id"])
+        self.assertEqual(done["exit_code"], 125)
+        self.assertRegex(done["reason"], "held 14.0 GiB .* declared 5, .* 2.0 GiB short .* --gpu-gb 15")
+        self.assertNotIn("cancelled_by", done)
+
+    def test_nobody_is_stopped_while_the_others_have_their_room(self):
+        s, jobs = self.run_jobs(5, 12)
+        self.hold(s, jobs[0], 11.9); self.hold(s, jobs[1], 2)
+        self.assertEqual(self.states(s, jobs), ["running", "running"])
+
+    def test_nobody_is_stopped_when_the_others_have_taken_theirs(self):
+        s, jobs = self.run_jobs(5, 12)
+        self.hold(s, jobs[0], 12); self.hold(s, jobs[1], 12)
+        self.assertEqual(self.states(s, jobs), ["running", "running"])
+
+    def test_a_job_alone_may_take_the_card(self):
+        s, jobs = self.run_jobs(5)
+        self.hold(s, jobs[0], 24)
+        self.assertEqual(self.states(s, jobs), ["running"])
+
+    def test_a_little_over_is_an_honest_mistake_and_an_outside_program_is_nobodys_fault(self):
+        s, jobs = self.run_jobs(5, 12)
+        self.hold(s, jobs[0], 5.7); self.hold(s, jobs[1], 2)
+        s.telemetry.other = 12
+        self.assertEqual(self.states(s, jobs), ["running", "running"])
+
+    def test_only_the_worst_goes_and_the_rest_is_looked_at_again(self):
+        s, jobs = self.run_jobs(4, 4, 10)
+        self.hold(s, jobs[0], 7); self.hold(s, jobs[1], 9); self.hold(s, jobs[2], 1)
+        self.tick(s); self.tick(s)
+        self.assertEqual([s.store.get(j["id"])["state"] for j in jobs], ["running", "stopping", "running"])
+        del s.telemetry.held["/job-" + jobs[1]["id"]]
+        self.assertEqual(self.states(s, jobs), ["running", "failed", "running"])
+
+    def test_a_job_without_gpu_that_takes_the_card_goes(self):
+        s = self.scheduler()
+        honest = self.gpu(s, "honest", 20)
+        self.tick(s)
+        sneaky = self.gpu(s, "sneaky", 0, gpu=0)
+        self.tick(s)
+        self.hold(s, sneaky, 8); self.hold(s, honest, 1)
+        self.assertEqual(self.states(s, (sneaky, honest)), ["failed", "running"])
+
+    def test_not_on_an_incomplete_reading_and_not_when_switched_off(self):
+        for change in (lambda s: setattr(s.telemetry, "complete", False), lambda s: s.config.update(stop_over_gpu=0)):
+            s, jobs = self.run_jobs(5, 12)
+            change(s)
+            self.hold(s, jobs[0], 14); self.hold(s, jobs[1], 2)
+            self.assertEqual(self.states(s, jobs), ["running", "running"])
+
+    def test_one_odd_reading_stops_nobody(self):
+        s, jobs = self.run_jobs(5, 12)
+        for _ in range(4):
+            self.hold(s, jobs[0], 14); self.hold(s, jobs[1], 2); self.tick(s)
+            self.hold(s, jobs[1], 12); self.hold(s, jobs[0], 12); self.tick(s)
+        self.assertEqual(self.states(s, jobs), ["running", "running"])
+
+    def test_a_job_that_just_ended_keeps_its_result(self):
+        for late in (False, True):  # the receipt appears before, or just after, gpuq decided to stop it
+            s, jobs = self.run_jobs(5, 12)
+            self.hold(s, jobs[0], 14); self.hold(s, jobs[1], 2)
+            self.tick(s)
+            reconcile = s.reconcile
+
+            def ends_now(receipt=self.home / "jobs" / jobs[0]["id"] / "result.json"):
+                active = reconcile()
+                atomic_json(receipt, dict(exit_code=0))
+                return active
+            if late:
+                self.tick(s)
+                atomic_json(self.home / "jobs" / jobs[0]["id"] / "result.json", dict(exit_code=0))
+            else:
+                s.reconcile = ends_now
+                self.tick(s)
+                s.reconcile = reconcile
+            self.assertEqual(self.states(s, jobs), ["succeeded", "running"], late)
+
+    def test_a_large_job_a_little_over_does_not_shield_a_small_taker(self):
+        jobs = [dict(id=i, state="running", gpu=10, gpu_gb=d, gpu_seen_gb=n) for i, (d, n) in
+                enumerate([(40, 41.5), (1, 2.4), (10, 5)])]
+        self.assertEqual(job_to_stop(jobs, 50, 0)[0]["id"], 1)
+
+    def test_no_second_stop_while_the_first_ones_memory_is_on_its_way_back(self):
+        jobs = [dict(id=i, state=state, gpu=10, gpu_gb=d, gpu_seen_gb=n) for i, (state, d, n) in
+                enumerate([("stopping", 4, 12), ("running", 4, 7), ("running", 10, 1)])]  # 4 free now, 16 soon
+        self.assertIsNone(job_to_stop(jobs, 24, 0))
+        jobs[0]["state"] = "running"
+        self.assertEqual(job_to_stop(jobs, 24, 0)[0]["id"], 0)
+
+    def test_an_undeclared_job_of_an_older_release_switches_the_rule_off(self):
+        jobs = [dict(id=0, state="running", gpu=10), dict(id=1, state="running", gpu=10, gpu_gb=1, gpu_seen_gb=5)]
+        self.assertIsNone(job_to_stop(jobs, 24, 0))
+
+    def test_random_no_job_inside_its_declaration_is_ever_chosen(self):
+        rng = random.Random(4)
+        chosen = 0
+        for _ in range(20000):
+            jobs = [dict(id=i, state="running", gpu=10, gpu_gb=rng.uniform(1, 12), gpu_seen_gb=rng.uniform(0, 16))
+                    for i in range(rng.randint(1, 5))]
+            found = job_to_stop(jobs, 24, rng.choice([0, 0.4, 5]))
+            if found:
+                chosen += 1
+                self.assertGreater(found[0]["gpu_seen_gb"], found[0]["gpu_gb"] + 0.75)
+                self.assertTrue(any(j["gpu_seen_gb"] < j["gpu_gb"] for j in jobs))
+        self.assertGreater(chosen, 1000)
 
 
 class Admission(SeparateBase):

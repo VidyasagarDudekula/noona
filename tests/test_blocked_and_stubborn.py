@@ -81,7 +81,7 @@ class BlockedHead(SchedulerCase):
     def test_nothing_new_passes_an_exclusive_head(self):
         self.host(external_pids=[123])
         self.submit(isolation="host")
-        small = self.cpu()
+        small = self.cpu(max_seconds=10)  # would end inside the first window
         self.tick(); self.tick()
         self.assertEqual(self.state(small), "queued")
 

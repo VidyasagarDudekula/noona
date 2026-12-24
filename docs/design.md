@@ -128,6 +128,12 @@ window of 5 minutes, then 20 minutes, then 4 hours. At the end of each window th
 Nothing passes an exclusive job. A job that is being stopped keeps its memory until its last process is gone, and
 nobody else waits for that. Programs a command leaves running are stopped 30 s after it ends.
 
+On a GPU with its own memory, a job that holds clearly more than its `--gpu-gb` (0.75 GiB and 5 %) is stopped when the
+memory other running jobs declared is no longer free. It ends as failed (125) and the reason gives the size to ask for.
+Nobody is stopped while the others still have their room. The reading comes every 2 s, so a very fast grower can still
+win the race. `"stop_over_gpu": 0` in the configuration only flags such a job. Where the GPU shares the host's RAM it is
+never done: gpuq cannot see there which job took the memory, and ending a job with much pinned memory can stall the machine.
+
 ## GPUs with their own memory
 
 On an x86 host the card has its own memory and the driver reports it per process. There:
