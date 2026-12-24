@@ -94,6 +94,130 @@ class BlockedHead(SchedulerCase):
         self.assertEqual(self.state(endless), "queued")
 
 
+class OneBadJob(SchedulerCase):
+    """A job that cannot be checked or closed keeps its place; the others go on."""
+    def two(self):
+        bad, good = self.submit(gb=40, gpu=0, gpu_gb=0), self.submit(gb=10, gpu=0, gpu_gb=0)
+        self.tick(); self.tick()
+        self.assertEqual((self.state(bad), self.state(good)), ("running", "running"))
+        return bad, good
+
+    def check(self, bad, good):
+        atomic_json(Path(self.tmp.name) / "jobs" / good["id"] / "result.json", dict(exit_code=0))
+        small, big = self.submit(gb=5, gpu=0, gpu_gb=0), self.submit(gb=75, gpu=0, gpu_gb=0, max_seconds=5)
+        for _ in range(3):
+            self.tick()
+        self.assertEqual([self.state(j) for j in (bad, good, small, big)], ["running", "succeeded", "running", "queued"])
+        self.assertIn("boom", self.s.handle(dict(op="status"))["error"])
+
+    def test_inspect_fails(self):
+        bad, good = self.two()
+        inspect = self.s.backend.inspect
+
+        def broken(job):
+            if job["id"] == bad["id"]:
+                raise RuntimeError("boom")
+            return inspect(job)
+        self.s.backend.inspect = broken
+        self.check(bad, good)
+
+    def test_its_end_cannot_be_written(self):
+        bad, good = self.two()
+        atomic_json(Path(self.tmp.name) / "jobs" / bad["id"] / "result.json", dict(exit_code=0))
+        update, broken = self.s.store.update, [True]
+
+        def failing(job, kind=None, **changes):
+            if broken[0] and job["id"] == bad["id"] and kind == "completed":
+                job.update(changes)
+                raise OSError("boom")
+            return update(job, kind, **changes)
+        self.s.store.update = failing
+        self.check(bad, good)
+        broken[0] = False
+        self.tick()
+        self.assertEqual(self.state(bad), "succeeded")
+
+    def test_when_nothing_can_be_checked_nothing_starts(self):
+        self.two()
+
+        def broken(job):
+            raise RuntimeError("no bus")
+        self.s.backend.inspect = broken
+        self.submit(gb=1, gpu=0, gpu_gb=0)
+        with self.assertRaises(RuntimeError):
+            self.tick()
+        self.assertEqual(len(self.s.backend.starts), 2)
+
+
+class CrashWhileOnlyWaiting(SchedulerCase):
+    """The host went down while heavy jobs waited and none ran: they must not start by themselves afterwards."""
+    def after_reboot(self, clean=False, **job):
+        self.s.handle(dict(op="pause"))
+        waiting = self.submit(**job)
+        self.s.store.meta("daemon_boot", "the-boot-before")
+        if clean:
+            self.s.mark_clean_shutdown()
+        with patch.object(self.s, "marker_not_at_boot_end", lambda record: None):
+            self.s.detect_unclean_end()
+        self.s.handle(dict(op="resume"))
+        self.tick(); self.tick()
+        return self.state(waiting), bool(self.s.safe_mode)
+
+    def test_a_waiting_gpu_job_is_held(self):
+        self.assertEqual(self.after_reboot(), ("queued", True))
+
+    def test_not_after_an_orderly_reboot(self):
+        self.assertEqual(self.after_reboot(clean=True), ("running", False))
+
+    def test_not_for_small_cpu_jobs(self):
+        self.assertEqual(self.after_reboot(gpu=0, gpu_gb=0, gb=1), ("running", False))
+
+
+class ExclusiveAside(SchedulerCase):
+    def setUp(self):
+        super().setUp()
+        self.s.config["quiet_seconds"] = 60
+        self.host(external_pids=[7])
+        self.alone = self.submit(isolation="host")
+        self.short, self.endless = (self.submit(gpu=0, gpu_gb=0, gb=1, max_seconds=n) for n in (600, 0))
+        self.tick(); self.tick()
+
+    def later(self, seconds):
+        self.s.aside = (self.s.aside[0], self.s.aside[1] - seconds)
+        self.tick()
+
+    def states(self):
+        return [self.state(j) for j in (self.alone, self.short, self.endless)]
+
+    def test_others_get_a_turn_when_it_never_gets_quiet(self):
+        self.later(1700)
+        self.assertEqual(self.states(), ["queued"] * 3)
+        self.later(200)
+        self.assertEqual(self.states(), ["queued", "running", "queued"])
+        self.assertIn("set aside", self.s.store.get(self.alone["id"])["reason"])
+
+    def test_a_job_that_would_outlast_the_turn_waits(self):
+        self.later(daemon_module.QUIET_TRY + daemon_module.ASIDE - 500)
+        self.assertEqual(self.states(), ["queued"] * 3)
+
+    def test_then_it_is_tried_again(self):
+        self.later(daemon_module.QUIET_TRY + daemon_module.ASIDE + 10)
+        self.assertEqual(self.states(), ["queued"] * 3)
+        self.assertNotIn("set aside", self.s.store.get(self.alone["id"])["reason"])
+        self.host(external_pids=[])
+        self.tick()
+        self.s.host_quiet_since -= 61
+        self.tick()
+        self.assertEqual(self.state(self.alone), "running")
+
+    def test_waiting_for_jobs_that_end_in_time_does_not_count(self):
+        self.later(1900)
+        self.assertEqual(self.state(self.short), "running")
+        self.later(daemon_module.ASIDE)  # tried again while the short one still runs
+        self.later(1000); self.later(1000)
+        self.assertNotIn("set aside", self.s.store.get(self.alone["id"])["reason"])
+
+
 class QuietWindow(SchedulerCase):
     def reason(self, isolation, **host):
         self.s.config["quiet_seconds"] = 60
@@ -230,6 +354,25 @@ class Leftovers(SchedulerCase):
         self.assertAlmostEqual(self.run_two(80), 40, places=3)  # 30 GiB went in the same moment the job ended
 
 
+    def test_a_daemon_crash_between_end_and_correction_forgets_nothing(self):
+        settle = self.s.settle_leftovers
+
+        def crash(active):
+            if self.s.unsettled:
+                raise RuntimeError("crash")
+            settle(active)
+        with patch.object(self.s, "settle_leftovers", crash):
+            with self.assertRaises(RuntimeError):
+                self.run_two(75)
+        pending = self.s.store.leftovers_pending()
+        self.assertEqual([j["gb"] for j in pending], [40])
+        self.s.unsettled, self.s.last_unmanaged = pending, None  # what a restarted daemon has
+        self.tick()
+        left = daemon_module.gpu_left(self.s.reconcile(), self.s.sample["available_gb"])[0][1]
+        self.assertAlmostEqual(left, 40, places=3)
+        self.assertEqual(self.s.store.leftovers_pending(), [])
+
+
 class Plateau(SchedulerCase):
     """GPU memory is host RAM: a job that declared far too much must not keep the next GPU job waiting for 10 minutes."""
     def start_two(self, available):
@@ -335,6 +478,18 @@ class Worker(unittest.TestCase):
         self.assertIn("No space", result["error"])
         self.assertNotEqual(result["exit_code"], 0)
 
+    def test_a_partial_write_loses_nothing(self):
+        real = Path.open
+
+        class Slow:
+            def __init__(self, stream): self.stream, self.fileno, self.read = stream, stream.fileno, getattr(stream, "read", None)
+            def write(self, data): return self.stream.write(bytes(data)[:1000])
+            def __enter__(self): return self
+            def __exit__(self, *_): self.stream.close()
+        with patch.object(Path, "open", lambda p, *a, **k: Slow(real(p, *a, **k)) if p.name == "output.log" else real(p, *a, **k)):
+            _, log = self.run_job("print('y' * 50000)")
+        self.assertEqual(log, "y" * 50000 + "\n")
+
     def test_python_output_is_not_held_back(self):
         self.assertEqual(self.run_job("import os; print(os.environ['PYTHONUNBUFFERED'])")[1].strip(), "1")
 
@@ -346,7 +501,7 @@ class Worker(unittest.TestCase):
         real = Path.open
 
         class Full:
-            def __init__(self, stream): self.stream, self.read = stream, getattr(stream, "read", None)
+            def __init__(self, stream): self.stream, self.fileno, self.read = stream, stream.fileno, getattr(stream, "read", None)
             def write(self, data): raise OSError(28, "No space left on device")
             def __enter__(self): return self
             def __exit__(self, *_): self.stream.close()

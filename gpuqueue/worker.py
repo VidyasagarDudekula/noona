@@ -5,7 +5,7 @@ from pathlib import Path
 import select
 import subprocess
 import time
-from .backend import atomic_json
+from .backend import atomic_json, sync_directory
 
 RECEIPT_BYTES = 4096
 LEFTOVER_SECONDS = 30.0  # how long programs the command left behind may keep the job open after it ended
@@ -18,11 +18,7 @@ def write_result(root, result):
         stream.write(data.ljust(RECEIPT_BYTES))
         os.fsync(stream.fileno())
     os.replace(root / "result.reserve", root / "result.json")
-    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    sync_directory(root)
 
 
 def run(home, identifier):
@@ -72,7 +68,9 @@ def run(home, identifier):
                     break
                 if count < limit and log_error is None:
                     try:
-                        log.write(chunk[:max(0, limit - count)])
+                        rest = memoryview(chunk)[:max(0, limit - count)]
+                        while rest:  # a raw write may take only a part
+                            rest = rest[log.write(rest):]
                     except OSError as exc:  # a full disk costs the rest of the log, not the job
                         log_error = f"{type(exc).__name__}: {exc}"
                 count += len(chunk)
@@ -82,6 +80,10 @@ def run(home, identifier):
                 log.write(b"\n[gpuq: the command ended but left programs running; they are stopped]\n")
             if count > limit and log_error is None:
                 log.write(b"\n[gpuq: log capture limit reached; remaining output discarded]\n")
+            try:
+                os.fsync(log.fileno())  # the receipt says the job ended: its output must be there after a power cut
+            except OSError as exc:
+                log_error = log_error or f"{type(exc).__name__}: {exc}"
     except Exception as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"
     result.update(ended=time.time(), output_bytes=count, log_truncated=count > limit or log_error is not None)

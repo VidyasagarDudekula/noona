@@ -16,7 +16,7 @@ import time
 import uuid
 
 from . import limits as limits_module
-from .backend import GIB, Systemd, Telemetry, atomic_json, dropin_affinity
+from .backend import GIB, Systemd, Telemetry, atomic_json, dropin_affinity, sync_directory
 from .policy import ACTIVE, DEFAULTS, TERMINAL, choose, fits, memory_fits, rank, tighten_only, unmanaged_available, validate
 from .policy import gpu_left, gpu_loading, gpu_memory_fits, gpu_memory_gb, host_defaults, job_cpu_list, job_to_stop, undeclared_gpu
 from .store import Store
@@ -27,6 +27,8 @@ TELEMETRY_WAIT_SECONDS = 2.0  # a tick waits this long, lock released, for the s
 BYPASS_WINDOWS = (300.0, 1200.0, 14400.0)  # seconds; see Scheduler.pass_blocked
 HISTORY_RUNS = 5              # a smaller --gpu-gb is suggested only after this many good runs of the same command
 PLATEAU_GB, PLATEAU_SECONDS = 1.0, 90.0  # Scheduler.settled
+STUCK_SECONDS = 30.0          # systemd kills after 10 s; a job still there now may never give its memory back
+QUIET_TRY, ASIDE = 1800.0, 14400.0  # seconds; Scheduler.exclusive_aside
 GROWING_SECONDS = 60.0        # GPU with its own memory: no GPU start this soon after a job outgrew its --gpu-gb
 SUBMIT_WAIT_SECONDS = 3.0     # a submit waits this long for the first sample (host capacity)
 # Kernel crash records: only the entry NAMES (epoch seconds) are read, never the root-only files.
@@ -144,7 +146,10 @@ class Scheduler:
         self.taker_seen = (None, None)  # stop_memory_taker: job id found on the last reading, that reading's time
         self.load_seen = {}  # settled(): job id -> (GiB it was seen to take, since when no more)
         self.blocked = None  # (job id, window start, window number) while live conditions block the head (pass_blocked)
-        self.ended_gb, self.last_unmanaged = 0.0, None  # settle_leftovers
+        self.last_unmanaged = None  # settle_leftovers
+        self.job_error = None  # reconcile(): a job that could not be checked, shown in status
+        self.ending_since = {}  # reconcile_one(): job id -> since when it is being stopped
+        self.aside = None  # exclusive_aside(): (job id, since when it is blocked)
         limit_defaults = limits_module.SEPARATE_MEMORY_DEFAULTS if self.separate_memory else limits_module.DEFAULTS
         # Owner limits are read once, at start (guide Q2). An invalid policy does not stop the daemon:
         # submits are refused and admissions held, while status/cancel keep answering (guide Q1).
@@ -217,6 +222,7 @@ class Scheduler:
         self.last_monitor_mono = time.monotonic()
         self.legacy = []
         self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        self.unsettled = [j for j in self.store.leftovers_pending() if j.get("boot") == self.boot]
         for job in self.store.unfinished():
             if job["state"] in ACTIVE and job["isolation"] != "shared":
                 self.taint(job, "scheduler monitoring interrupted")
@@ -261,8 +267,13 @@ class Scheduler:
         self.store.meta("daemon_started", time.time())
         active = [j for j in self.store.unfinished() if j["state"] in ACTIVE]
         rebooted = [j for j in active if j.get("boot") != self.boot]
-        if rebooted:
-            since = previous_start or min(j.get("started") or 0 for j in rebooted)
+        previous_boot = self.store.meta("daemon_boot")
+        self.store.meta("daemon_boot", self.boot)
+        # Nothing ran, but heavy jobs waited: after a crash those must not start by themselves either.
+        waiting = previous_boot not in (None, self.boot) and any(
+            j["state"] == "queued" and (j["gpu"] > 0 or j["gb"] > self.big_gb()) for j in self.store.unfinished())
+        if rebooted or waiting:
+            since = previous_start or min((j.get("started") or 0 for j in rebooted), default=0)
             crashes = self.crash_records_after(since)
             why = [] if clean else ["the daemon left no clean-shutdown record"]
             if clean and not crashes:
@@ -570,13 +581,14 @@ class Scheduler:
         value = unmanaged_available(active, self.sample["available_gb"]) if self.host_fresh else None
         if self.separate_memory or value is None:
             return
-        if self.ended_gb:
-            missing = self.ended_gb if self.last_unmanaged is None else self.last_unmanaged - value
-            missing = min(self.ended_gb, missing)
+        if self.unsettled:
+            ended = sum(j["gb"] for j in self.unsettled)
+            missing = ended if self.last_unmanaged is None else min(ended, self.last_unmanaged - value)
             for job in active:
                 if missing > 0 and job["gpu"] and job.get("unmanaged_available_at_start") is not None:
                     self.store.update(job, unmanaged_available_at_start=job["unmanaged_available_at_start"] - missing)
-            self.ended_gb = 0.0
+            while self.unsettled:  # after the correction: a crash in between repeats it, which only counts too much
+                self.store.update(self.unsettled.pop(), leftover_pending=False)
         self.last_unmanaged = value
 
     def settled(self, loading, now):
@@ -631,6 +643,24 @@ class Scheduler:
                 return job, f"started before blocked job {head['id']}: ends within its waiting window"
         return None
 
+    def exclusive_aside(self, queued, active, now):
+        """(exclusive job, end of the pause) while the exclusive job that is next is set aside, or None. It lets nothing
+        new start while it waits for quiet. If a program outside gpuq or a job that will not stop keeps breaking that
+        quiet, nobody would ever start again. So after QUIET_TRY of that, others get a turn, only jobs that end
+        within ASIDE; then it is tried again. Waiting for running jobs to end in their time is not counted."""
+        head = next((j for j in queued if j["id"] == (self.aside or (self.reserved,))[0]), None)
+        if head is None or head["isolation"] == "shared":
+            self.aside = None
+            return None
+        if self.aside is None:
+            self.aside = (head["id"], now)
+        elapsed = (now - self.aside[1]) % (QUIET_TRY + ASIDE)
+        if elapsed < QUIET_TRY:
+            if active and all(j["max_seconds"] > 0 and not j.get("ending") for j in active):
+                self.aside = (head["id"], now)  # still draining: the clock starts when that is done
+            return None
+        return head, now - elapsed + QUIET_TRY + ASIDE
+
     def flag_undeclared_gpu_use(self, active):
         """B12, flag only: a GPU process inside a job submitted without a GPU share. The job is
         never stopped. Uses only the sample's pid -> cgroup map, never the workload's content."""
@@ -680,7 +710,9 @@ class Scheduler:
         found = None
         if (self.separate_memory and self.config["stop_over_gpu"] and self.sample["gpu_ok"]
                 and self.sample.get("gpu_memory_complete", True)):
-            found = job_to_stop(active, self.sample["gpu_usable_gb"], self.sample["gpu_unlisted_low_gb"])
+            memory = self.sample.get("gpu_pid_gb") or {}
+            outside = sum(memory.get(pid) or 0 for pid in self.sample["external_pids"])  # programs not run by gpuq
+            found = job_to_stop(active, self.sample["gpu_usable_gb"], self.sample["gpu_unlisted_low_gb"] + outside)
         before, self.taker_seen = self.taker_seen[0], (found and found[0]["id"], self.sample_mono)
         if not found or found[0]["id"] != before:
             return
@@ -723,10 +755,13 @@ class Scheduler:
 
     def finish(self, job, state, code, reason, **details):
         self.last_end_mono = self.clock()
-        if job["state"] in ACTIVE:
-            self.ended_gb += job["gb"]
+        unsettled = job["state"] in ACTIVE and not self.separate_memory and job.get("boot") == self.boot
+        if unsettled:
+            details["leftover_pending"] = True  # settle_leftovers
         self.store.update(job, "completed", state=state, exit_code=code,
                           reason=reason, ended=time.time(), **details)
+        if unsettled:
+            self.unsettled.append(job)
         (self.home / "jobs" / job["id"] / "manifest.json").unlink(missing_ok=True)
         self.condition.notify_all()
 
@@ -743,70 +778,33 @@ class Scheduler:
                 self.store.update(job, gpu_left_gb=min(gpu_memory_gb(job), job["gpu_left_gb"] + gone["gpu_left_gb"]))
 
     def reconcile(self):
-        active, infos, stopped = [], [], False
+        """The active jobs with their memory. A job that cannot be checked, stopped or closed (its service, or a full
+        disk) keeps its whole reservation, with its memory unknown, and is tried again; the others go on. Only if the
+        service manager does not answer at all is nothing decided in this tick."""
+        active, infos, failed, self.stopped_any = [], [], [], False
         jobs = self.store.unfinished()
         for job in jobs:
             if job["state"] not in ACTIVE:
                 continue
-            if job.get("boot") != self.boot:
-                try:  # the command may have ended before the reboot, with only its service still to be stopped
-                    result = json.loads((self.home / "jobs" / job["id"] / "result.json").read_text())
-                    code = result["exit_code"]
-                except (OSError, ValueError, KeyError):
-                    self.finish(job, "lost", 125, "host rebooted; job not replayed")
-                else:
-                    self.finish(job, "succeeded" if code == 0 else "failed", code,
-                                result.get("error") or "command exited; the host rebooted afterwards")
-                continue
-            info = self.backend.inspect(job)
-            root = self.home / "jobs" / job["id"]
-            result_path = root / "result.json"
-            ending = (job["state"] == "stopping" or result_path.exists() or info.get("LoadState") == "not-found"
-                      or info.get("ActiveState") in ("failed", "inactive"))
-            if ending:
-                stopped = True
-                if self.backend.stop(job) is False:  # it keeps its memory until its last process is gone
-                    infos.append(info)
-                    active.append(job)
-                    job["ending"] = True  # for policy.choose
-                    self.explain(job, "waiting for its last programs to end")
-                    continue
-            if job["state"] == "stopping":
-                self.hand_over_gpu_left(job, jobs)
-                if job.get("stop_reason"):
-                    try:  # it may have ended well in the same moment: then that is its result
-                        well = json.loads(result_path.read_text())["exit_code"] == 0
-                    except (OSError, ValueError, KeyError):
-                        well = False
-                    self.finish(job, *(("succeeded", 0, "command exited") if well else ("failed", 125, job["stop_reason"])))
-                else:
-                    self.finish(job, "cancelled", 130, "cancelled by request")
-                continue
-            if result_path.exists():
-                result = json.loads(result_path.read_text())
-                peak = info.get("MemoryPeak", "0")
-                self.hand_over_gpu_left(job, jobs)
-                code = result["exit_code"]
-                self.finish(job, "succeeded" if code == 0 else "failed", code,
-                            result.get("error") or "command exited",
-                            peak_memory_gb=int(peak) / GIB if peak.isdigit() else None,
-                            log_truncated=result.get("log_truncated", False),
-                            **{k: result[k] for k in ("left_running", "log_error") if result.get(k)})
-                continue
-            if info.get("LoadState") == "not-found" or info.get("ActiveState") in ("failed", "inactive"):
-                reason = info.get("Result", "service missing")
-                self.hand_over_gpu_left(job, jobs)
-                state = "lost" if info.get("LoadState") == "not-found" else "failed"
-                self.finish(job, state, 124 if reason == "timeout" else 125,
-                            f"service ended without receipt: {reason}; never automatically replayed")
-                continue
-            infos.append(info)
-            active.append(job)
+            try:
+                info = self.reconcile_one(job, jobs)
+            except Exception as exc:
+                failed.append(exc)
+                job, info = self.store.get(job["id"]), {}  # as stored: a write that failed has changed the dict
+                job["ending"] = True
+                print(f"job {job['id']} cannot be checked: {type(exc).__name__}: {exc}", flush=True)
+            if info is not None:
+                infos.append(info)
+                active.append(job)
+        if failed and len(failed) == len(active):
+            self.backend.inspect(dict(id="none"))  # raises if the service manager itself does not answer
+        self.job_error = f"{type(failed[0]).__name__}: {failed[0]}" if failed else None
+        stopped = self.stopped_any
         # G4: memory is read after every stop() above, just before tick() reads MemAvailable. A stop can
         # take 20 s; memory a job took meanwhile, missing from its reading but gone from MemAvailable,
         # would look like GPU memory it had allocated.
         for job, info in zip(active, infos):
-            if stopped:
+            if stopped and info:  # {}: could not be checked just now
                 info = self.backend.inspect(job)
             # N2: an unreadable MemoryCurrent ("[not set]", empty, or systemd's UINT64_MAX) is unknown,
             # not 0; policy then credits no GPU fall and counts the job's whole gb.
@@ -819,9 +817,69 @@ class Scheduler:
             # changes between the two reads shifts the value by that change only.
             free = None if memory is None else self.backend.reclaimable_bytes(job["cgroup"])
             job["memory_held_gb"] = None if free is None else max(0, memory - free) / GIB
-            if job["state"] == "starting":
+            if job["state"] == "starting" and info:
                 self.store.update(job, "started", state="running", started=job.get("started") or time.time())
         return active
+
+    def reconcile_one(self, job, jobs):
+        """Its service's state if the job still holds resources, None if it has been closed."""
+        if job.get("boot") != self.boot:
+            try:  # the command may have ended before the reboot, with only its service still to be stopped
+                result = json.loads((self.home / "jobs" / job["id"] / "result.json").read_text())
+                code = result["exit_code"]
+            except (OSError, ValueError, KeyError):
+                self.finish(job, "lost", 125, "host rebooted; job not replayed")
+            else:
+                self.finish(job, "succeeded" if code == 0 else "failed", code,
+                            result.get("error") or "command exited; the host rebooted afterwards")
+            return None
+        info = self.backend.inspect(job)
+        root = self.home / "jobs" / job["id"]
+        result_path = root / "result.json"
+        ending = (job["state"] == "stopping" or result_path.exists() or info.get("LoadState") == "not-found"
+                  or info.get("ActiveState") in ("failed", "inactive"))
+        if ending:
+            self.stopped_any = True
+            if self.backend.stop(job) is False:  # it keeps its memory until its last process is gone
+                job["ending"] = True  # for policy.choose
+                since = self.ending_since.setdefault(job["id"], time.monotonic())
+                job["stuck"] = time.monotonic() - since > STUCK_SECONDS  # for policy.job_to_stop
+                self.explain(job, "waiting for its last programs to end")
+                return info
+            self.ending_since.pop(job["id"], None)
+        if job["state"] == "stopping":
+            self.hand_over_gpu_left(job, jobs)
+            if job.get("stop_reason"):
+                try:  # it may have ended by itself in the same moment: then that is its result
+                    code = json.loads(result_path.read_text())["exit_code"]
+                except (OSError, ValueError, KeyError):
+                    code = None
+                if code is None or code in (-15, -9, 143, 137):  # ended by gpuq's stop
+                    self.finish(job, "failed", 125, job["stop_reason"])
+                else:
+                    self.finish(job, "succeeded" if code == 0 else "failed", code, "command exited")
+            else:
+                self.finish(job, "cancelled", 130, "cancelled by request")
+            return None
+        if result_path.exists():
+            result = json.loads(result_path.read_text())
+            peak = info.get("MemoryPeak", "0")
+            self.hand_over_gpu_left(job, jobs)
+            code = result["exit_code"]
+            self.finish(job, "succeeded" if code == 0 else "failed", code,
+                        result.get("error") or "command exited",
+                        peak_memory_gb=int(peak) / GIB if peak.isdigit() else None,
+                        log_truncated=result.get("log_truncated", False),
+                        **{k: result[k] for k in ("left_running", "log_error") if result.get(k)})
+            return None
+        if info.get("LoadState") == "not-found" or info.get("ActiveState") in ("failed", "inactive"):
+            reason = info.get("Result", "service missing")
+            self.hand_over_gpu_left(job, jobs)
+            state = "lost" if info.get("LoadState") == "not-found" else "failed"
+            self.finish(job, state, 124 if reason == "timeout" else 125,
+                        f"service ended without receipt: {reason}; never automatically replayed")
+            return None
+        return info
 
     def legacy_jobs(self):
         found = []
@@ -1007,6 +1065,14 @@ class Scheduler:
             for job in queued:
                 self.explain(job, why)
             return
+        aside = self.exclusive_aside(queued, active, monotonic_now)
+        if aside:
+            head, until = aside
+            queued = [j for j in queued if j["isolation"] == "shared" and j["max_seconds"] > 0
+                      and monotonic_now + j["max_seconds"] + self.config["cleanup_seconds"] <= until]
+            self.explain(head, "set aside: it could not get the quiet it needs for "
+                         f"{QUIET_TRY / 60:g} minutes; tried again at " + time.strftime("%H:%M", time.localtime(now + until - monotonic_now)))
+            self.reserved = None if self.reserved == head["id"] else self.reserved
         # External conditions do not justify bypassing a reserved head.
         selected, self.reserved, reason = choose(queued, active, self.admission_capacity(), self.config, now,
                                                  self.reserved, monotonic_now)
@@ -1138,6 +1204,7 @@ class Scheduler:
             root.mkdir(parents=True, mode=0o700)
             atomic_json(root / "manifest.json", dict(argv=spec["argv"], cwd=spec["cwd"], env=env,
                         gpu=spec["gpu"], gpu_gb=spec["gpu_gb"], log_bytes=int(self.config["log_mb"] * 1024 ** 2)))
+            sync_directory(root.parent)
             job = self.store.insert(spec, key, identifier)
         except Exception:
             shutil.rmtree(root, ignore_errors=True)
@@ -1168,7 +1235,7 @@ class Scheduler:
                             safe_mode=self.safe_mode, quarantined=self.quarantined_jobs() if self.safe_mode else [],
                             warnings=self.warnings,
                             config=self.config, paused=self.paused, reserved=self.reserved,
-                            legacy=self.legacy, error=self.last_error, loop_alive=self.loop_alive(),
+                            legacy=self.legacy, error=self.last_error or self.job_error, loop_alive=self.loop_alive(),
                             last_tick_age_seconds=None if self.last_tick_mono is None
                             else round(time.monotonic() - self.last_tick_mono, 3))
             if op == "get":

@@ -14,6 +14,14 @@ def command(argv, timeout=15):
                           timeout=timeout, check=False)
 
 
+def sync_directory(path):
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def atomic_json(path, data):
     path = Path(path)
     tmp = path.with_suffix(".tmp")
@@ -23,11 +31,7 @@ def atomic_json(path, data):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(tmp, path)
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    sync_directory(path.parent)
 
 
 class Systemd:

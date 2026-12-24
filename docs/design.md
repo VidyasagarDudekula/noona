@@ -75,7 +75,9 @@ A boot ID distinguishes reboot recovery from daemon recovery.
 The worker captures output with a bounded file, writes an atomic receipt, and
 leaves the unit observable until the daemon reaps it. Runtime limits and cgroup
 cleanup also apply if the daemon is unavailable. If no trustworthy receipt
-exists, the job is failed/lost rather than guessed successful. An exclusive job
+exists, the job is failed/lost rather than guessed successful. So a job is started at most once: if the daemon dies
+between deciding to start it and starting it, it never ran and is reported lost. The receipt is written over space taken
+at the start, which works on a full ext4 or XFS disk but not on every copy-on-write file system. An exclusive job
 that crosses a daemon restart is tainted because monitoring had a gap.
 
 Resource controls are the standard systemd mechanisms:
@@ -125,13 +127,15 @@ machine: a tenth of the RAM (2 to 12 GiB) and an eighth of the CPUs (at most 2) 
 When something outside gpuq stops the next job in line (a program on the GPU, RAM in use elsewhere), others may pass it:
 CPU jobs that leave its place free, at any time; other shared jobs only if their time limit ends inside the current
 window of 5 minutes, then 20 minutes, then 4 hours. At the end of each window the blocked job has the first turn.
-Nothing passes an exclusive job. A job that is being stopped keeps its memory until its last process is gone, and
-nobody else waits for that. Programs a command leaves running are stopped 30 s after it ends.
+Nothing passes an exclusive job while it is tried; if it gets no quiet for 30 minutes (running jobs that end in time do
+not count), others that end in time get up to 4 hours, then it is tried again. A job that is being stopped keeps its memory until its last process is gone, and
+nobody else waits for that. Programs a command leaves running are stopped 30 s after it ends (by the daemon; if it is
+down then, once it is back).
 
 On a GPU with its own memory, a job that holds clearly more than its `--gpu-gb` (0.75 GiB and 5 %) is stopped when the
 memory other running jobs declared is no longer free. It ends as failed (125) and the reason gives the size to ask for.
 Nobody is stopped while the others still have their room. The reading comes every 2 s, so a very fast grower can still
-win the race. `"stop_over_gpu": 0` in the configuration only flags such a job. Where the GPU shares the host's RAM it is
+win the race: this is not hard isolation. `"stop_over_gpu": 0` in the configuration only flags such a job. Where the GPU shares the host's RAM it is
 never done: gpuq cannot see there which job took the memory, and ending a job with much pinned memory can stall the machine.
 
 ## GPUs with their own memory

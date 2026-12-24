@@ -259,9 +259,9 @@ class DaemonTests(unittest.TestCase):
         def failed_stop(job):
             raise RuntimeError("still running")
         self.s.backend.stop = failed_stop
-        with self.assertRaises(RuntimeError):
-            self.tick()
+        self.tick()  # tried again at the next tick; other jobs go on (test_blocked_and_stubborn)
         self.assertEqual(self.s.store.get(a["id"])["state"], "stopping")
+        self.assertIn("still running", self.s.handle(dict(op="status"))["error"])
 
     def test_external_activity_taints_exclusive_job(self):
         a = self.submit(isolation="host")

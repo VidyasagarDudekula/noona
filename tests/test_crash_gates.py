@@ -1586,8 +1586,7 @@ class G2GpuJobsLoadOneAtATime(CrashGateBase):
                 raise RuntimeError("cannot query service")
             return inspect(job)
         s.backend.inspect = fails
-        with self.assertRaises(RuntimeError):
-            self.tick(s)
+        self.tick(s)
         self.assertEqual(s.store.get(jobs[0]["id"])["state"], "cancelled")
         s.backend.inspect = inspect
         self.tick(s)

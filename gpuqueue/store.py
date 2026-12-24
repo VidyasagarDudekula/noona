@@ -53,6 +53,10 @@ class Store:
             raise ValueError("job not found or ambiguous; use its immutable ID")
         return matches[0]
 
+    def leftovers_pending(self):
+        return [json.loads(row[0]) for row in self.db.execute(
+            "SELECT data FROM jobs WHERE json_extract(data, '$.leftover_pending') ORDER BY rowid DESC LIMIT 1000")]
+
     def past_gpu_peaks(self, workload_key, limit=20):
         """The highest GPU memory seen in each of the last successful runs of the same command in the same folder."""
         return [row[0] for row in self.db.execute(

@@ -261,7 +261,7 @@ def job_to_stop(active, usable_gb, unlisted_gb):
     declared and have not taken yet is no longer free, else None. The one furthest over its declaration goes. Without
     this the next one to allocate dies, usually the job that kept to its word. Never a job inside its declaration, and
     nobody while the others still have their room. What a job that is already being stopped holds counts as free, so
-    one stop is not followed by another before its memory is back."""
+    one stop is not followed by another before its memory is back; but not for ever (`stuck`, set by the daemon)."""
     if any(undeclared_gpu(j) for j in active):  # from an older release: nobody knows what it was promised
         return None
     seen = {j["id"]: j.get("gpu_seen_gb") or 0 for j in active}
@@ -272,8 +272,9 @@ def job_to_stop(active, usable_gb, unlisted_gb):
         return None
     worst = max(takers, key=lambda j: over[j["id"]])
     promised = sum(max(0.0, -gb) for gb in over.values())
-    free = max(0.0, usable_gb - unlisted_gb - sum(seen[j["id"]] for j in staying))
-    return (worst, promised - free) if promised > free + 0.05 else None
+    held = sum(seen[j["id"]] for j in active if j in staying or j.get("stuck"))
+    free = max(0.0, usable_gb - unlisted_gb - held)
+    return (worst, promised - free) if promised > free + 0.25 else None
 
 
 def memory_fits(job, active, available_gb, reserve_gb, separate_memory=False):
