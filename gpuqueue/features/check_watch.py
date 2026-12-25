@@ -32,6 +32,20 @@ LAYER = "scores of the score layer"
 HIDDEN = "last hidden state"
 
 
+def hook_after_modules(after):
+    """Has after(module, args, kwargs, output) called after every module of this process, until the hook is removed."""
+    if KNOWS_NAMED_ARGUMENTS:
+        return register_module_forward_hook(after, with_kwargs=True)
+
+    # Older versions of PyTorch tell only a hook of one module what was given by name. So each module gets one per call.
+    def before(module, args):
+        def once(*seen):
+            hook.remove()
+            return after(*seen)
+        hook = module.register_forward_hook(once, with_kwargs=True)
+    return register_module_forward_pre_hook(before)
+
+
 class Forward:
     """One pass of the model over a batch of sequences. The last three are tables with one entry per place. want: the
     word trained there, or -1. weight: how much it counts, nan if unclear. prob: how likely the model held it."""
@@ -74,27 +88,13 @@ class Watch:
         self._backward_began = False  # since the last optimizer step
         self._vocabulary = None
         self._hooks = [register_module_forward_pre_hook(self._guarded(self._before_module)),
-                       self._hook_after_modules(),
+                       hook_after_modules(self._guarded(self._after_module)),
                        register_optimizer_step_pre_hook(self._guarded(self._before_step)),
                        register_optimizer_step_post_hook(self._guarded(self._after_step))]
 
     def close(self):
         for hook in self._hooks:
             hook.remove()
-
-    def _hook_after_modules(self):
-        """Has _after_module called after every module, with the arguments that were given by name."""
-        after = self._guarded(self._after_module)
-        if KNOWS_NAMED_ARGUMENTS:
-            return register_module_forward_hook(after, with_kwargs=True)
-
-        # Older versions of PyTorch only tell a hook of one module about those. So each module gets one for each call.
-        def before(module, args):
-            def once(*seen):
-                hook.remove()
-                after(*seen)
-            hook = module.register_forward_hook(once, with_kwargs=True)
-        return register_module_forward_pre_hook(self._guarded(before))
 
     def _guarded(self, hook):
         """The hook as the script gets to see it: it never raises and never changes anything. After a fault nothing is
@@ -442,7 +442,7 @@ def misleading_sources(model, ids):
         elif hasattr(module, "embed_tokens"):
             seen["hidden"] = output[0] if isinstance(output, tuple) else getattr(output, "last_hidden_state", None)
 
-    hook = register_module_forward_hook(look, with_kwargs=True)
+    hook = hook_after_modules(look)
     try:
         returned = model(input_ids=torch.tensor([ids], device=model.device)).logits.float()
     finally:
