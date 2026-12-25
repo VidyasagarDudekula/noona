@@ -242,12 +242,14 @@ def explain(spec, report):
     def good(answer):
         return bool(re.search(spec["pattern"], answer)) == spec["right_if_found"]
 
-    llm, runner = recompute.start_engine(engine["engine"])
+    llm, runner = recompute.start_engine(engine["engine"], engine.get("gpu_memory_utilization"))
     facts["differences"] = recompute.differences(engine)
     tokenizer = llm.get_tokenizer()
     served = tokenizer.decode(note["answer"], skip_special_tokens=True)
     facts.update(served=served, served_right=good(served))
     facts["again"] = recompute.Computer(runner, bool(engine.get("deep"))).compare(note)
+    if facts["again"]["wrong"]:
+        return  # a cause found now would be that of another answer
     llm.reset_prefix_cache()  # its blocks were just written by hand
     parts, join = split(tokenizer, tokenizer.decode(note["question"], skip_special_tokens=False))
     if not parts:
@@ -290,6 +292,8 @@ def describe(report):
         lines.append(f"The served answer: {report['served'][:300]!r} ({judgement})")
     if report["again"]:
         lines.append(f"Computed again from the receipt: {report['again']['wrong'] or 'every bit the same'}")
+        if report["again"]["wrong"]:
+            lines.append("NOT TESTED: the served answer was not reproduced, so nothing is said about its cause.")
     if dice:
         lines.append(f"The same question with other dice: right {dice['right']} of {dice['of']} times")
     if found:

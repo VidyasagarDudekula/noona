@@ -4,6 +4,7 @@ A busy server mixes many users into one batch, and the batch changes the numbers
 usually gives another text. recompute.py gives an engine the same steps once more. --odds also writes down the
 probability every word had when it was served. --try finds out whether a model can be repeated on this machine at all.
 """
+from collections import Counter
 import contextlib
 import json
 import os
@@ -87,7 +88,7 @@ def again(spec, report):
             seen.add(note["name"])
             if not why:
                 if computer is None:
-                    _, runner = recompute.start_engine(engine["engine"])
+                    _, runner = recompute.start_engine(engine["engine"], engine.get("gpu_memory_utilization"))
                     facts["differences"] = recompute.differences(engine)
                     computer, began = recompute.Computer(runner, bool(engine.get("deep"))), time.monotonic()
                 odds = {} if out else None
@@ -101,20 +102,29 @@ def again(spec, report):
             facts["answers"].append(result)
             facts["seconds"] = time.monotonic() - began
             if out:
-                write_odds(out, note, odds, exact=not result["wrong"])
+                write_odds(out, note, odds, exact(result))
             print(f"{len(facts['answers'])}: {note['name']} {result['wrong'] or 'the same'}", flush=True)
             report.save_now_and_then()
     facts["cannot"] += [dict(name=name, why="there is no receipt with this name")
                         for name in spec["answers"] if name not in seen]
 
 
+def exact(answer):
+    """Are the numbers written for this answer those it was served with, before temperature and cuts? Penalties can be
+    applied again. What other settings did to the scores is not known here, and old receipts do not name them."""
+    return not answer["wrong"] and recompute.only_penalties(answer["settings"])
+
+
 def write_odds(out, note, odds, exact):
-    """Log-probabilities of the model itself (temperature 1, nothing cut off), as vLLM reports them. The settings of the
-    sampling come on top of that."""
-    start = len(note["question"])
-    values = [odds.get(start + place) for place in range(len(note["answer"]))]
-    out.write(json.dumps(dict(name=note["name"], exact=exact, heat=note.get("heat"), answer=note["answer"],
-                              logprobs=values)) + "\n")
+    """logprobs are the model's own log-probabilities: temperature 1, nothing cut off, before any penalty.
+    after_penalties, if the answer had some, are what temperature and cuts were then applied to."""
+    start, settings = len(note["question"]), note.get("settings")
+    own, after = zip(*(odds.get(start + place, (None, None)) for place in range(len(note["answer"]))))
+    line = dict(name=note["name"], exact=exact, heat=note.get("heat"), settings=settings, answer=note["answer"],
+                logprobs=own)
+    if settings and recompute.changes(settings) and recompute.only_penalties(settings):
+        line["after_penalties"] = after
+    out.write(json.dumps(line) + "\n")
 
 
 def try_model(spec, facts):
@@ -137,7 +147,7 @@ def try_model(spec, facts):
     computer = recompute.Computer(runner)
     for number in range(0, 3 * TRIED, 3):
         receipt = recorder.export(str(number))
-        first, second = (computer.again(receipt, words[str(number)][:-1]) for _ in range(2))
+        first, second = (computer.again(receipt, words[str(number)])[0] for _ in range(2))
         facts["tried"] += 1
         facts["same"] += first == receipt["sums"]
         facts["steady"] += first == second
@@ -150,7 +160,8 @@ def status(report):
         return recompute.ALL_THE_SAME if report["same"] == TRIED else recompute.NOT_THE_SAME
     if not report["answers"]:
         return recompute.NOT_TESTED
-    all_the_same = not report["cannot"] and not any(answer["wrong"] for answer in report["answers"])
+    good = exact if report["odds"] else lambda answer: not answer["wrong"]
+    all_the_same = not report["cannot"] and all(good(answer) for answer in report["answers"])
     return recompute.ALL_THE_SAME if all_the_same else recompute.NOT_THE_SAME
 
 
@@ -183,17 +194,32 @@ def describe_answers(report):
         if report["named"] or answer["wrong"]:
             lines.append(f"{answer['name']}: {answer['identical']} of {answer['steps']} steps identical, "
                          f"{answer['wrong'] or 'every bit' + last_word(answer)}")
-    good = sum(not answer["wrong"] for answer in report["answers"])
+    same = [answer for answer in report["answers"] if not answer["wrong"]]
     total = len(report["answers"]) + len(report["cannot"])
     if report["odds"]:
-        lines.append(f"EXACT PROBABILITIES for {good} of {total} answers, in {report['odds']}")
+        lines += describe_odds(same, total, report["odds"])
     else:
-        lines.append(f"{good} OF {total} ANSWERS computed again bit for bit" +
+        lines.append(f"{len(same)} OF {total} ANSWERS computed again bit for bit" +
                      (f", in {report['seconds']:.0f} s" if report["seconds"] is not None else ""))
+    if not report["named"]:
+        unchecked = Counter(answer["last_word_unchecked"] for answer in same if answer["last_word_unchecked"])
+        lines += [f"   in {count} of them the last word is not checked: {why}" for why, count in unchecked.items()]
     return lines
 
 
 def last_word(answer):
-    if answer["last_word_checked"]:
-        return ""
-    return f" (the last word {'was drawn by chance and ' if answer['by_chance'] else ''}is not checked)"
+    return answer["last_word_unchecked"] and f" (the last word is not checked: {answer['last_word_unchecked']})"
+
+
+def describe_odds(same, total, path):
+    good = [answer for answer in same if exact(answer)]
+    lines = [f"EXACT PROBABILITIES for {len(good)} of {total} answers, in {path}",
+             "   logprobs: the model's own, before penalties, temperature and top_p, top_k, min_p"]
+    penalized = sum(bool(recompute.changes(answer["settings"])) for answer in good)
+    if penalized:
+        lines.append(f"   after_penalties: the same after the penalties that {penalized} of them had")
+    others = Counter("the receipt does not say which settings it had" if answer["settings"] is None else
+                     f"{' and '.join(recompute.changes(answer['settings']))} changed the scores after the model"
+                     for answer in same if not exact(answer))
+    return lines + [f"   {count} more have only the model's own numbers, not those they were served with: {why}"
+                    for why, count in others.items()]

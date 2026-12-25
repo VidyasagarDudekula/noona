@@ -19,7 +19,16 @@ FILE = "receipts.jsonl"  # in the job's folder: a line about the engine, then on
 KNOWN_VLLM = "0.9.2"     # the version all of this was measured with
 KEEP = 1 << 15           # so many steps of checksums are kept: an answer may not take part in more than this
 LIMIT_MB = 1024          # the file may not grow larger; an answer takes 1 to 6 KB. GPUQ_RECEIPTS_MB changes it
+WAITING = 1000           # so many finished receipts may wait for the disk, or four full batches if that is more
 LAST_NAMES = 5           # so many answers are named by `gpuq report`
+
+# Settings of a request that act on the scores after the model, so after the checksum: name and the value that does
+# nothing. vllm serve takes defaults for some from the model's generation_config, Qwen2.5 for one has a penalty there.
+PENALTIES = dict(repetition_penalty=1.0, frequency_penalty=0.0, presence_penalty=0.0)
+CUTS = dict(top_p=1.0, top_k=0, min_p=0.0)  # these never change which word is the best
+PLAIN = dict(PENALTIES, **CUTS, min_tokens=0)
+WITH_CONTENTS = ("guided_decoding", "structured_outputs", "logit_bias", "allowed_token_ids", "bad_words",
+                 "logits_processors")  # only that they were there is recorded, not what the user wrote
 
 
 def say(text):
@@ -79,6 +88,15 @@ def needed(requests, name, words, size):
     return need
 
 
+def active_settings(params):
+    """{name: number} of the plain settings that were not neutral, and {name: True} for those with contents."""
+    settings = {name: getattr(params, name, neutral) for name, neutral in PLAIN.items()}
+    settings = {name: value for name, value in settings.items() if value != PLAIN[name]}
+    if settings.get("top_k", 0) < 0:  # -1 is another way to say: all of them
+        del settings["top_k"]
+    return dict(settings, **{name: True for name in WITH_CONTENTS if getattr(params, name, None)})
+
+
 class Checksum:
     """An exact 64-bit checksum for every row, made on the card. Whole numbers only, so the order of adding cannot
     matter. Taken from the last layer, 100 times smaller than the scores that follow from it. deep takes the scores."""
@@ -114,6 +132,8 @@ class Recorder:
         import torch
         self.runner, self.path, self.words, self.limit_mb = runner, path, words, limit_mb
         self.on, self.step, self.rows = True, 0, ()
+        self.stopped = ""     # why the recording ended early
+        self.ending = False   # the writing thread is to finish what is waiting, and no more
         self.live = {}   # request -> its Work
         self.owner = {}  # block of the cache -> (Work, number of the block in it) that filled it last
         self.size = runner.cache_config.block_size
@@ -186,7 +206,8 @@ class Recorder:
         self.detach()
         self.live.clear()
         self.owner.clear()
-        self.waiting.put(dict(stopped=why))
+        self.stopped = why
+        self.end()
         say(f"RECORDING STOPPED, no more receipts are written: {why}")
 
     def note_step(self, order, *_):
@@ -227,8 +248,12 @@ class Recorder:
         """Old work stays in memory only as long as the cache still holds its words."""
         for name in order.finished_req_ids:
             if name in self.live:
-                self.waiting.put(self.receipt(name))
+                note = self.receipt(name)
                 del self.live[name]
+                try:
+                    self.waiting.put_nowait(note)
+                except queue.Full:  # waiting would hold up the server, and keeping everything would fill its memory
+                    return self.stop(f"the disk does not keep up, {self.waiting.maxsize} receipts are waiting for it")
 
     def receipt(self, name):
         try:
@@ -238,7 +263,7 @@ class Recorder:
         state = self.runner.requests.get(name)
         if self.words and state:
             note.update(question=list(state.prompt_token_ids), answer=list(state.output_token_ids),
-                        heat=state.sampling_params.temperature)
+                        heat=state.sampling_params.temperature, settings=active_settings(state.sampling_params))
         return note
 
     def export(self, name):
@@ -272,7 +297,7 @@ class Recorder:
     # Writing takes a thread of its own, so that a slow disk does not hold up the server.
 
     def open(self):
-        self.waiting = queue.Queue()
+        self.waiting = queue.Queue(max(WAITING, 4 * self.runner.scheduler_config.max_num_seqs))
         self.stream = os.fdopen(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
         self.stream.write(json.dumps(self.header()) + "\n")
         self.stream.flush()
@@ -287,7 +312,9 @@ class Recorder:
         engine = dict(model=name, max_model_len=model.max_model_len, dtype=str(model.dtype).split(".")[-1],
                       quantization=model.quantization, enforce_eager=bool(model.enforce_eager),
                       max_num_seqs=schedule.max_num_seqs, max_num_batched_tokens=schedule.max_num_batched_tokens)
-        return dict(engine=engine, deep=self.checksum.deep, python=sys.executable, **versions())
+        share = getattr(self.runner.cache_config, "gpu_memory_utilization", None)
+        return dict(engine=engine, deep=self.checksum.deep, python=sys.executable, gpu_memory_utilization=share,
+                    **versions())
 
     def write(self):
         try:
@@ -295,20 +322,32 @@ class Recorder:
                 written = os.fstat(stream.fileno()).st_size
                 while (note := self.waiting.get()) is not None:
                     line = json.dumps(note, separators=(",", ":")) + "\n"
-                    if written + len(line) > self.limit_mb * 2**20 and "stopped" not in note:
+                    if written + len(line) > self.limit_mb * 2**20:
                         self.stop(f"the file has reached its limit of {self.limit_mb:g} MB "
                                   "(GPUQ_RECEIPTS_MB changes it)")
-                        continue
+                        break
                     stream.write(line)
                     written += len(line)
                     if self.waiting.empty():
                         stream.flush()
+                        if self.ending:
+                            break
+                if self.stopped:
+                    stream.write(json.dumps(dict(stopped=self.stopped)) + "\n")
         except Exception as exc:  # a full disk must not stop the server, and must not go unnoticed
             self.stop(f"{type(exc).__name__}: {exc}")
 
+    def end(self):
+        """The writing thread finishes what is waiting. None wakes it up; if there is no room for that, it is awake."""
+        self.ending = True
+        try:
+            self.waiting.put_nowait(None)
+        except queue.Full:
+            pass
+
     def close(self):
         """Everything that is waiting is written before the server ends."""
-        self.waiting.put(None)
+        self.end()
         self.pen.join(10)
 
 
@@ -388,6 +427,13 @@ def read(path):
                 found["usable"] += 1
                 found["last"] = [*found["last"], line["name"]][-LAST_NAMES:]
     return found
+
+
+def status(found):
+    """0 every answer can be computed again, 3 some cannot, 4 none."""
+    if not found["usable"]:
+        return 4
+    return 3 if found["usable"] < found["answers"] or found["stopped"] else 0
 
 
 def tell(found):

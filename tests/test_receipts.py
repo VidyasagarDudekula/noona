@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import patch
@@ -38,7 +39,30 @@ torch.cuda.mem_get_info = lambda: (0, 24 * 2**30)
 from .engine import LLM, SamplingParams
 ''',
     "vllm/v1/__init__.py": "", "vllm/v1/core/__init__.py": "", "vllm/v1/core/sched/__init__.py": "",
-    "vllm/v1/worker/__init__.py": "",
+    "vllm/v1/worker/__init__.py": "", "vllm/v1/sample/__init__.py": "", "vllm/v1/sample/ops/__init__.py": "",
+    "vllm/v1/sample/ops/penalties.py": '''
+import torch
+
+def apply_all_penalties(scores, questions, presence, frequency, repetition, answers):
+    """In place, like the original."""
+    for row, answer in enumerate(answers):
+        count = torch.zeros(scores.shape[1])
+        count.scatter_add_(0, torch.tensor(answer, dtype=torch.long), torch.ones(len(answer)))
+        seen = count > 0
+        seen[questions[row][questions[row] < scores.shape[1]]] = True
+        pushed = torch.where(scores[row] > 0, scores[row] / repetition[row], scores[row] * repetition[row])
+        scores[row] = torch.where(seen, pushed, scores[row])
+        scores[row] -= frequency[row] * count
+        scores[row] -= presence[row] * (count > 0)
+    return scores
+''',
+    "vllm/distributed.py": '''
+def destroy_model_parallel():
+    print("groups destroyed")
+
+def destroy_distributed_environment():
+    pass
+''',
     "vllm/v1/core/sched/output.py": '''
 from dataclasses import dataclass
 
@@ -86,6 +110,8 @@ from types import SimpleNamespace
 import zlib
 import torch
 from ...words import ANSWER, END, answer_so_far
+from ..sample.ops.penalties import apply_all_penalties
+from ... import distributed
 
 WORDS = 2200
 
@@ -104,6 +130,7 @@ class GPUModelRunner:
         self.vllm_config, self.model_config = config, config.model_config
         self.scheduler_config, self.cache_config = config.scheduler_config, config.cache_config
         self.requests, self.model = {}, Model()
+        self.reported, self.drawn_with = {}, {}  # log-probabilities of every word, before and after the settings
         self.input_batch = SimpleNamespace(req_ids=[], num_computed_tokens_cpu=torch.zeros(64, dtype=torch.long))
 
     def initialize_kv_cache(self, config):
@@ -116,6 +143,19 @@ class GPUModelRunner:
             return {}
         self._prepare_inputs(order)
         scores = self.model.compute_logits(self.forward(order), None)
+        requests = [self.requests[name] for name in self.input_batch.req_ids]
+        for row, request in enumerate(requests):
+            if request.sampling_params.guided_decoding:
+                scores[row, ::2] = -float("inf")
+        own, settings = scores.log_softmax(-1, dtype=torch.float32), [request.sampling_params for request in requests]
+        longest = max(len(request.prompt_token_ids) for request in requests)
+        questions = [request.prompt_token_ids + [WORDS] * (longest - len(request.prompt_token_ids))
+                     for request in requests]
+        scores = apply_all_penalties(
+            scores, torch.tensor(questions), torch.tensor([s.presence_penalty for s in settings]),
+            torch.tensor([s.frequency_penalty for s in settings]),
+            torch.tensor([s.repetition_penalty for s in settings]), [request.output_token_ids for request in requests])
+        after = scores.log_softmax(-1, dtype=torch.float32)
         said = {}
         for row, name in enumerate(self.input_batch.req_ids):
             request = self.requests[name]
@@ -125,6 +165,8 @@ class GPUModelRunner:
                 said[name] = int(scores[row].argmax()) if not heat else int(torch.multinomial(
                     (scores[row] / heat).softmax(-1), 1, generator=request.dice))
                 request.output_token_ids.append(said[name])
+                self.reported.setdefault(name, []).append(float(own[row, said[name]]))
+                self.drawn_with.setdefault(name, []).append(float(after[row, said[name]]))
         return said
 
     def _update_states(self, order):
@@ -207,6 +249,10 @@ class SamplingParams:
     max_tokens: int = 16
     seed: int = None
     ignore_eos: bool = False
+    repetition_penalty: float = 1.0
+    frequency_penalty: float = 0.0
+    presence_penalty: float = 0.0
+    guided_decoding: object = None
 
 class Engine:
     """Everybody who waits joins as soon as there is a row for him; long questions are cut into pieces."""
@@ -295,7 +341,8 @@ class LLM:
         model_config = NS(model=model, max_model_len=max_model_len, dtype=getattr(torch, dtype),
                           quantization=quantization, enforce_eager=enforce_eager, get_vocab_size=lambda: 2200)
         self.llm_engine = Engine(NS(model_config=model_config, cache_config=NS(
-            block_size=4, num_gpu_blocks=int(os.environ.get("MADE_UP_BLOCKS", 100000))),
+            block_size=4, num_gpu_blocks=int(os.environ.get("MADE_UP_BLOCKS", 100000)),
+            gpu_memory_utilization=gpu_memory_utilization),
             scheduler_config=NS(max_num_seqs=max_num_seqs, max_num_batched_tokens=max_num_batched_tokens)))
 
     def get_tokenizer(self):
@@ -312,13 +359,15 @@ class LLM:
             answers.update((answer.request_id, answer) for answer in self.llm_engine.step())
         return [answers[str(number)] for number in range(len(prompts))]
 ''',
-    # The user's own server: 24 customers, one of them is told an old price.
+    # The user's own server: 24 customers, one of them is told an old price. Every fifth has penalties, number 4 has a
+    # grammar.
     "server.py": '''
+import json
 import random
 import sys
 from vllm import LLM, SamplingParams
 from vllm.words import encode
-llm = LLM("made-up", max_num_seqs=8, max_num_batched_tokens=64)
+llm = LLM("made-up", max_num_seqs=8, max_num_batched_tokens=64, gpu_memory_utilization=0.72)
 engine, dice = llm.llm_engine, random.Random(0)
 shop = ("<|user|>The lamp costs 23.\\n\\nReturns are free. Correction, the kettle costs 67. We open at nine.\\n\\n"
         "The kettle is blue. It is new.\\n\\nWe have two shops. Both are small.\\n\\nBe kind. Be short.\\n\\n"
@@ -329,11 +378,15 @@ for number in range(24):
         engine.add_request("kettle", {"prompt_token_ids": encode(shop)}, SamplingParams(heat, 60, 5))
     else:
         question = shop[:dice.randrange(0, 40)] + "".join(dice.choice("abcdef ") for _ in range(dice.randrange(1, 60)))
-        engine.add_request(f"a{number}", {"prompt_token_ids": encode(question)},
-                           SamplingParams(heat, dice.randrange(5, 30), number, True))
+        settings = SamplingParams(heat, dice.randrange(5, 30), number, True)
+        if number % 5 == 3:
+            settings.repetition_penalty, settings.frequency_penalty, settings.presence_penalty = 1.3, 0.5, 0.25
+        settings.guided_decoding = "SECRET grammar" if number == 4 else None
+        engine.add_request(f"a{number}", {"prompt_token_ids": encode(question)}, settings)
 served = 0
 while engine.has_unfinished_requests():
     served += len(engine.step())
+json.dump(dict(reported=engine.runner.reported, drawn_with=engine.runner.drawn_with), open("truth.json", "w"))
 print("served", served)
 ''',
 }
@@ -471,6 +524,7 @@ class RecorderTests(unittest.TestCase):
         engine.step([("SECRET", 6, 1)], done=["anna"])
         head, note = self.lines()
         self.assertEqual(head["engine"]["model"], "m")
+        self.assertIsNone(head["gpu_memory_utilization"])  # this engine does not say
         self.assertEqual((head["torch"], head["vllm"], head["card"]), (torch.__version__, "unknown", "none"))
         self.assertEqual((note["name"], note["question"], note["answer"], note["heat"], len(note["sums"])),
                          ("anna", list(range(8)), [7, 7], 0.0, 2))
@@ -561,6 +615,55 @@ class RecorderTests(unittest.TestCase):
         with self.assertRaises(OSError):
             receipts.Recorder(self.engine, "/dev/full")
         self.assertTrue(untouched(self.engine))
+
+    def test_settings_that_act_after_the_model(self):
+        """Numbers are kept, contents are not. Not knowing (an old receipt) is something else than none."""
+        def active(**settings):
+            return receipts.active_settings(NS(temperature=0.0, **settings))
+        self.assertEqual(active(repetition_penalty=1.0, top_p=1.0, top_k=-1, min_tokens=0, bad_words=[]), {})
+        self.assertEqual(active(repetition_penalty=1.05, top_k=20, min_tokens=3, frequency_penalty=0.0),
+                         dict(repetition_penalty=1.05, top_k=20, min_tokens=3))
+        self.assertEqual(active(guided_decoding="SECRET", logit_bias={5: 1.0}, allowed_token_ids=[7], bad_words=["x"]),
+                         dict(guided_decoding=True, logit_bias=True, allowed_token_ids=True, bad_words=True))
+        self.record()
+        self.engine.add("a", [1, 2], [1])
+        self.engine.requests["a"].sampling_params.presence_penalty = 0.5
+        self.engine.step([("a", 0, 2)])
+        self.engine.step([], done=["a"])
+        self.assertEqual(self.lines()[1]["settings"], dict(presence_penalty=0.5))
+
+    def test_a_disk_that_hangs(self):
+        """A pipe that nobody reads: writing to it stands still. The server goes on, and the memory does not fill up."""
+        os.mkfifo(self.path)
+        reader = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+        with patch.object(receipts, "WAITING", 5), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.record()
+            self.assertEqual(self.recorder.waiting.maxsize, 32)  # four full batches of 8
+            for number in range(200):
+                self.engine.add(f"n{number}", list(range(2000)), list(range(500)))
+                self.engine.step([(f"n{number}", 0, 2000)])
+                self.engine.step([], done=[f"n{number}"])
+            self.assertEqual(self.engine.served, 200)
+            self.assertEqual(said.getvalue().count("RECORDING STOPPED"), 1)
+            self.assertIn("the disk does not keep up", said.getvalue())
+            self.assertTrue(untouched(self.engine))
+            self.assertTrue(self.recorder.pen.is_alive())  # it still hangs
+            with patch.object(self.recorder.pen, "join") as join:
+                self.recorder.close()  # with a full queue
+            join.assert_called_once_with(10)
+            os.set_blocking(reader, True)
+            written = []
+
+            def read():
+                with open(reader) as stream:
+                    written.extend(map(json.loads, stream))
+            reading = threading.Thread(target=read, daemon=True)
+            reading.start()  # the disk comes back
+            reading.join(20)
+            self.assertFalse(reading.is_alive(), "the writing thread never finished")
+        *notes, last = written
+        self.assertIn("does not keep up", last["stopped"])
+        self.assertTrue(32 < len(notes) < 100)
 
     def test_size_limit(self):
         self.record(limit_mb=0.002)
@@ -683,6 +786,12 @@ class WholePathTests(Queue, unittest.TestCase):
         code, text, _ = self.gpuq("report", job)
         self.assertEqual(code, 0)
         self.assertIn("24 answers of made-up, 24 of them can be computed again", text)
+        head, *notes = receipts.lines(Path(self.home) / "jobs" / job / receipts.FILE)
+        self.assertEqual(head["gpu_memory_utilization"], 0.72)
+        settings = {note["name"]: note["settings"] for note in notes}
+        self.assertEqual((settings["a4"], settings["a5"]), (dict(guided_decoding=True), {}))
+        self.assertEqual(settings["a3"], dict(repetition_penalty=1.3, frequency_penalty=0.5, presence_penalty=0.25))
+        self.assertNotIn("SECRET", json.dumps(notes))
 
     def test_without_the_flag_nothing_happens(self):
         code, out, err = self.gpuq("run", "--cpu-only", "--gb", "1", "--", sys.executable, "server.py")

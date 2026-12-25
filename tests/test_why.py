@@ -108,6 +108,11 @@ THE CAUSE: 2: Stock. AND 5: Note.
         self.assertIn("NO CAUSE NAMED: nothing makes a clear difference", text)
         self.assertNotIn("dice", text)
 
+    def test_an_answer_that_was_not_reproduced(self):
+        code, text = self.report(None, again=dict(wrong="NOT the same: other words"), dice=None)
+        self.assertEqual(code, 4)
+        self.assertIn("NOT TESTED: the served answer was not reproduced, so nothing is said about its cause", text)
+
     def test_nothing_came_of_it(self):
         code, text = self.report(None, problem="ValueError: too small", served=None, again=None, dice=None)
         self.assertEqual(code, 4)
@@ -136,6 +141,16 @@ class WholePathTests(test_receipts.Queue, unittest.TestCase):
         code, text, _ = self.gpuq("why", server, "kettle", "--bad", "48")
         self.assertEqual(code, 3)
         self.assertIn("NO CAUSE NAMED: the answer is right when it is asked again", text)
+        lines = [json.loads(line) for line in
+                 (Path(self.home) / "jobs" / server / "receipts.jsonl").read_text().splitlines()]
+        next(line for line in lines if line.get("name") == "kettle")["answer"][3] += 1
+        (self.folder / "forged.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        code, text, _ = self.gpuq("why", "forged.jsonl", "kettle", "--good", "48", "--gpu-share", "100",
+                                  "--gpu-gb", "20", "--gb", "2")
+        self.assertEqual(code, 4)
+        self.assertIn("NOT TESTED: the served answer was not reproduced", text)
+        self.assertNotIn("reruns", text)
+        self.assertNotIn("Asking again", text)
 
 
 if __name__ == "__main__":

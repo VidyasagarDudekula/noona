@@ -4,6 +4,7 @@ The answer is computed alone. All other rows of every step are filled with rando
 as in the server, because only that, and not what the others wrote, has an influence on our row. How a receipt is made:
 inside/gpuq_receipts.py.
 """
+import functools
 import os
 from pathlib import Path
 import random
@@ -14,12 +15,13 @@ import traceback
 from ..policy import TERMINAL
 from . import job_folder
 from .inside import gpuq_receipts
-from .inside.gpuq_receipts import KNOWN_VLLM, Checksum, known, needed, obstacle, unpack, versions
+from .inside.gpuq_receipts import (CUTS, KNOWN_VLLM, PENALTIES, Checksum, known, needed, obstacle, unpack,
+                                   versions)
 
 NEEDS = ("torch", "vllm")
 ALL_THE_SAME, NOT_THE_SAME, NOT_TESTED, STILL_RUNNING = 0, 3, 4, 5
 MOST_OF_THE_CARD = 0.9
-SPARE_GB = 1.5  # of the job's GPU memory: vLLM does not count its CUDA context and its compiled graphs
+SPARE_GB = 2.5  # of the job's GPU memory: vLLM does not count its CUDA context, compiled graphs and warm-up
 SAVE_SECONDS = 5.0
 
 
@@ -124,26 +126,48 @@ def unknown_version(version):
     return [] if known(version) else [f"vLLM {version}: only {KNOWN_VLLM} is known to work"]
 
 
+def changes(settings):
+    """Those settings of an answer that changed the scores after the model; top_p and the like only cut some off."""
+    return [name for name in settings if name not in CUTS]
+
+
+def only_penalties(settings):
+    return settings is not None and all(name in PENALTIES for name in changes(settings))
+
+
 # ---- in the job ----
 
-def card_share(budget_gb, card_gb):
+def card_share(budget_gb, card_gb, server_share=None):
     """vLLM takes a share of the whole card, whatever it needs, and the queue stops a job that takes more than it
-    declared."""
-    return min(MOST_OF_THE_CARD, (budget_gb - min(SPARE_GB, budget_gb / 5)) / card_gb)
+    declared. What was enough for the server is enough here, and is known to leave room for its warm-up."""
+    budget_share = (budget_gb - min(SPARE_GB, budget_gb / 4)) / card_gb
+    return min(MOST_OF_THE_CARD, budget_share, server_share or 1)
 
 
-def start_engine(settings):
+def start_engine(settings, server_share=None):
     """vLLM in this very process, so that single steps can be given to it by hand: (the LLM, its model runner)."""
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     os.environ.pop("GPUQ_LOOK", None)  # typed inside a job with --receipts: this engine is not to be recorded
     import torch
     from vllm import LLM
     card_gb = torch.cuda.mem_get_info()[1] / 2**30
-    share = card_share(float(os.environ["GPUQ_GPU_GB"]), card_gb)
+    share = card_share(float(os.environ["GPUQ_GPU_GB"]), card_gb, server_share)
     print(f"vLLM gets {share:.2f} of the card's {card_gb:.1f} GiB", flush=True)
     chosen = {key: value for key, value in settings.items() if value is not None}
     llm = LLM(gpu_memory_utilization=share, **chosen)
     return llm, llm.llm_engine.engine_core.engine_core.model_executor.driver_worker.worker.model_runner
+
+
+def leave_engine():
+    """Else PyTorch warns at the end of the job that nobody took leave of its process groups. Only that: giving back
+    the memory is left to the end of the process."""
+    if "vllm.distributed" in sys.modules:
+        try:
+            from vllm.distributed import destroy_distributed_environment, destroy_model_parallel
+            destroy_model_parallel()
+            destroy_distributed_environment()
+        except Exception as exc:  # the result is saved already
+            print(f"vLLM did not close cleanly: {type(exc).__name__}: {exc}", flush=True)
 
 
 class Computer:
@@ -155,8 +179,10 @@ class Computer:
         self.finished = set()       # requests of the last step, which the engine may forget in the next one
         self.looking_for = None     # the request whose row is looked at in this step
         self.next_word = None       # the word whose probability is wanted in this step
-        # What was seen of that row: its checksum, the most likely word, the log-probability of next_word.
-        self.sum = self.best = self.odds = None
+        self.penalize = None        # scores of the row -> the scores after the penalties of this answer
+        # What was seen of that row: its checksum, the most likely word, the log-probability of next_word, and the same
+        # after the penalties.
+        self.sum = self.best = self.odds = self.odds_after_penalties = None
         self.original_scores = runner.model.compute_logits
         runner.model.compute_logits = self.compute_logits
 
@@ -167,14 +193,20 @@ class Computer:
             self.sum = int(self.checksum(hidden, scores)[row])
             self.best = int(scores[row].argmax(-1))
             if self.next_word is not None:
-                import torch
-                self.odds = float(scores[row].log_softmax(-1, dtype=torch.float32)[self.next_word])
+                self.odds = self.log_probability(scores[row])
+                if self.penalize:
+                    self.odds_after_penalties = self.log_probability(self.penalize(scores[row]))
         return scores
 
-    def again(self, receipt, words, odds=None):
-        """One checksum for every step of the request. words: all its words, question and answer, without the last one.
-        odds: an empty dictionary, to be filled with {place of a word: its exact log-probability when it was served};
-        then words is everything. Afterwards self.best is the word that greedy decoding takes next."""
+    def log_probability(self, scores):
+        import torch
+        return float(scores.log_softmax(-1, dtype=torch.float32)[self.next_word])
+
+    def again(self, receipt, words, odds=None, penalties=None):
+        """(one checksum for every step of the request, the word that greedy decoding puts at the last place).
+        words: all its words, question and answer. odds: an empty dictionary, to be filled with {place of a word: its
+        log-probability when it was served, by the model alone and after the penalties}. penalties: (length of the
+        question, settings) of an answer that had some."""
         requests, me, size = receipt["requests"], receipt["me"], receipt["size"]
         need = needed(requests, me, len(words), size)
         waste, room = self.share_out_cache(requests, need, size)
@@ -193,7 +225,7 @@ class Computer:
                 name, place = requests[name]["cached"][place]
             return room[name][place]
 
-        sums = []
+        sums, best = [], None
         for number, (_, row, name, start, count, (packed, longest_row, longest)) in enumerate(steps):
             mine = words[:start + count]
             # Words after the shared part of a helper are not ours and cannot matter: nothing looks ahead.
@@ -210,14 +242,17 @@ class Computer:
             is_me = name == me
             self.next_word = words[start + count] if is_me and odds is not None and start + count < len(words) else None
             self.looking_for = f"mine-{number}" if is_me else None
+            self.penalize = functools.partial(penalize, mine, *penalties) if penalties else None
             self.step(rows)
             if is_me:
                 sums.append(self.sum)
+                if start + count == len(words) - 1:
+                    best = self.best
                 if self.next_word is not None:
-                    odds[start + count] = self.odds
+                    odds[start + count] = (self.odds, self.odds_after_penalties)
         self.looking_for = None
         self.step([])  # the engine forgets the last requests
-        return sums
+        return sums, best
 
     def share_out_cache(self, requests, need, size):
         """Every request that is computed again gets blocks of its own, all junk shares some:
@@ -249,19 +284,40 @@ class Computer:
         self.finished = set(new)
 
     def compare(self, note, odds=None):
-        """Computes a served answer again: a dictionary with the number of identical steps, and what is wrong or "".
-        The last word of an answer has no step of its own. At temperature 0 it must be the best word of the last step,
-        otherwise it was drawn by chance and stays unchecked."""
-        words = note["question"] + note["answer"]
-        sums = self.again(note, words if odds is not None else words[:-1], odds)[:len(note["sums"])]
-        last_word_checked = note.get("heat") == 0 and odds is None
+        """Computes a served answer again: a dictionary with the number of identical steps, what is wrong or "", and why
+        the last word could not be checked or "". It has no step of its own. It must be the best word of the last step,
+        unless it was drawn by chance or the scores were changed after the model."""
+        settings = note.get("settings")
+        penalties = (len(note["question"]), settings) if settings and changes(settings) and only_penalties(settings) \
+            else None
+        sums, best = self.again(note, note["question"] + note["answer"], odds, penalties)
+        if note.get("heat") != 0:
+            unchecked = "drawn by chance"
+        elif settings is None:
+            unchecked = "the receipt does not say which settings the answer had"
+        else:
+            unchecked = f"{' and '.join(changes(settings))} acted on it" if changes(settings) else ""
         wrong = ""
         if sums != note["sums"]:
             wrong = "NOT the same: other words, another model or another set-up"
-        elif last_word_checked and self.best != note["answer"][-1]:
+        elif not unchecked and best != note["answer"][-1]:
             wrong = "NOT the same: the last word is another one"
-        return dict(name=note["name"], steps=len(note["sums"]), wrong=wrong, last_word_checked=last_word_checked,
-                    by_chance=note.get("heat") != 0, identical=sum(a == b for a, b in zip(sums, note["sums"])))
+        return dict(name=note["name"], steps=len(note["sums"]), wrong=wrong, last_word_unchecked=unchecked,
+                    settings=settings, identical=sum(a == b for a, b in zip(sums, note["sums"])))
+
+
+def penalize(words, question, settings, scores):
+    """The scores of one row after the penalties, by vLLM's own function. words: all before the one that comes next,
+    the first `question` of them asked and the others answered. Every score is changed by itself, so it does not matter
+    that the server did it for a whole batch at once."""
+    import torch
+    from vllm.v1.sample.ops.penalties import apply_all_penalties
+
+    def number(name):
+        return torch.tensor([settings.get(name, PENALTIES[name])], dtype=torch.float32, device=scores.device)
+    return apply_all_penalties(scores[None].to(torch.float32, copy=True),
+                               torch.tensor([words[:question]], device=scores.device), number("presence_penalty"),
+                               number("frequency_penalty"), number("repetition_penalty"), [words[question:]])[0]
 
 
 # ---- the report ----
@@ -287,6 +343,7 @@ class Report:
             self.facts["problem"] = f"{type(exc).__name__}: {exc}"
         self.facts["done"] = True
         self.save_facts(self.facts)
+        leave_engine()
         return status(self.facts)
 
 

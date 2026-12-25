@@ -34,8 +34,12 @@ answer is computed again alone, with random words in all other rows, and every b
   `replay` and `why` have nothing to work with. The lengths of the rows can say something about other users, even
   without their words.
 - The file may grow to 1024 MB; `GPUQ_RECEIPTS_MB=N` changes that. At the limit the recording ends, with a message.
-- A fault in the recorder ends the recording, never the server. The log then says `RECORDING STOPPED` or
-  `NOTHING IS RECORDED`.
+- A fault in the recorder ends the recording, never the server; so does a disk that does not keep up. The log then says
+  `RECORDING STOPPED` or `NOTHING IS RECORDED`.
+- It also holds which settings acted on the scores after the model: penalties, `top_p`, `top_k`, `min_p` and
+  `min_tokens` with their numbers; of a grammar, `logit_bias`, allowed or bad words only that they were there.
+- The checksum is taken one layer before the scores, so a change of the output layer alone is not noticed, unless the
+  server ran with `GPUQ_RECEIPTS_DEEP=1`.
 - vLLM takes a share of the whole card. Choose `--gpu-memory-utilization` so that it stays below `--gpu-gb`, because
   the queue stops a job that takes more than it declared.
 
@@ -44,18 +48,31 @@ answer is computed again alone, with random words in all other rows, and every b
 `--gpu-share`, `--gpu-gb`, `--gb` and `--cpus` are taken from the server's job unless you give them; with the path of a
 file you must give the first two. If the server still runs, the replay waits until there is room on the card.
 
-The report also says if vLLM, PyTorch or the card is another one than in the server. The last word of an answer has no
-step of its own: at temperature 0 it is checked, a last word that was drawn by chance cannot be.
+The report also says if vLLM, PyTorch or the card is another one than in the server. vLLM gets the same share of the
+card as in the server, or less if `--gpu-gb` does not allow it.
 
-`--odds` writes one line per answer: `{"name", "exact", "heat", "answer", "logprobs"}`. These are the model's own
-log-probabilities (temperature 1, nothing cut off), as vLLM reports them. Reinforcement learning from served answers
-needs them.
+The last word of an answer has no step of its own. It is checked only at temperature 0, and only if no setting changed
+the scores after the model. The report says of how many answers it was not checked, and why. That is common: `vllm serve`
+takes defaults from the model's `generation_config`, and Qwen2.5, for one, sets a repetition penalty there.
+
+`--odds` writes one line per answer, with these fields:
+
+| field | |
+|---|---|
+| `logprobs` | the model's own log-probability of every word: temperature 1, nothing cut off, **before** any penalty. vLLM 0.9.2 reports the same numbers, except with a grammar |
+| `after_penalties` | only if the answer had a repetition, frequency or presence penalty: the same after it, computed with vLLM's own function |
+| `heat`, `settings` | the temperature, and the settings that were active; `null` if an old receipt does not say |
+| `exact` | `true` if every bit was the same and nothing but penalties changed the scores after the model |
+
+For the probability a word was really drawn with, apply `heat`, `top_p`, `top_k` and `min_p` to `after_penalties`, or to
+`logprobs` if there is none. With a grammar, `logit_bias`, `min_tokens`, allowed or bad words, or if the settings are not
+known, `exact` is `false`: then there are only the model's own numbers. The report counts those answers separately.
 
 `--try` serves 24 made-up requests at once and computes 8 of them again, twice. `--engine '{"dtype": "float16"}'`
 passes settings to vLLM.
 
-Exit status: 0 every answer asked for is the same, 3 some are not or have no usable receipt, 4 nothing could be tested
-(the text says why), 5 still running.
+Exit status: 0 every answer asked for is the same (with `--odds`: and exact), 3 some are not or have no usable receipt,
+4 nothing could be tested (the text says why), 5 still running.
 
 ## `gpuq why`
 
@@ -71,7 +88,9 @@ THE CAUSE: 5: Stock. There are 12 pieces of the
 ```
 
 It leaves paragraphs of the question out at random (about 100 short reruns), names one only if it makes a
-statistically clear difference, and then checks that leaving out exactly this one repairs the answer.
+statistically clear difference, and then checks that leaving out exactly this one repairs the answer. If the served answer
+cannot be computed again bit for bit, nothing is said about its cause and no reruns are made. The reruns use the
+temperature 0 and none of the server's penalties.
 
 "No cause named" is an honest result. A question of only three or four paragraphs gives too few different reruns for a
 clear result, even if the cause is plain to see. Exit status: 0 cause named, 3 none named, 4 not tested.
@@ -94,7 +113,7 @@ AWQ fails because its kernel adds numbers in the order in which they arrive: the
 bits, so no record can help. `gpuq replay --try` finds that out and says so.
 
 **A changed story does not pass.** With one word of the question or of its hidden documents changed, 40 of 40 were
-caught; one word of the answer, 40 of 40; the last word of the answer, 12 of 12 (at temperature 0). This shows that
+caught; one word of the answer, 40 of 40; the last word of the answer, 12 of 12 (where it can be checked). This shows that
 question, answer and receipt belong together. It does not show that the operator kept the true receipt: for that, a
 hash of it must be stored where the operator cannot change it.
 
@@ -102,7 +121,8 @@ hash of it must be stored where the operator cannot change it.
 without receipts, 5,688 with (4.5 % less). Between two words 8.1 and 8.6 ms (middle), 26.9 and 26.3 ms (99th of 100).
 That is about 0.5 ms per step, so it should weigh less on larger, slower models (not measured).
 
-**Exact probabilities.** 3,917 of 3,917 were equal to the served ones in every digit. Scoring the finished text once
+**Exact probabilities.** 3,917 of 3,917 were equal to the ones the server reported, in every digit (`logprobs`;
+`after_penalties` is new and was only tested without a GPU). Scoring the finished text once
 more, the usual way, gave 13 of 3,917, and the weight of a whole answer, which should be 1, came out between 0.24 and
 2.36.
 

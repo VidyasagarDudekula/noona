@@ -168,13 +168,15 @@ class ReceiptsTests(Home):
             self.assertEqual(recompute.start_engine(dict(model="M", quantization=None)), (llm, "the runner"))
             self.assertNotIn("GPUQ_LOOK", os.environ)
             self.assertEqual(os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"], "0")
-        self.assertAlmostEqual(given.pop("gpu_memory_utilization"), 18.5 / 24)
+        self.assertAlmostEqual(given.pop("gpu_memory_utilization"), 17.5 / 24)
         self.assertEqual(given, dict(model="M"))
 
     def test_share_of_the_card(self):
-        self.assertEqual(recompute.card_share(24, 24), 0.9)
-        self.assertAlmostEqual(recompute.card_share(20, 24), 18.5 / 24)
-        self.assertAlmostEqual(recompute.card_share(5, 24), 4 / 24)
+        self.assertEqual(recompute.card_share(40, 40), 0.9)
+        self.assertAlmostEqual(recompute.card_share(20, 24), 17.5 / 24)
+        self.assertAlmostEqual(recompute.card_share(4, 24), 3 / 24)
+        self.assertEqual(recompute.card_share(11.2, 11.76, 0.72), 0.72)  # what was enough for the server
+        self.assertAlmostEqual(recompute.card_share(8, 24, 0.72), 6 / 24)  # but never more than the job may have
 
 
 class ReportTests(unittest.TestCase):
@@ -187,9 +189,9 @@ class ReportTests(unittest.TestCase):
         report = replay.final(dict(facts, **changes), job)
         return report["exit_code"], report["text"]
 
-    def answer(self, name, wrong="", checked=True):
-        return dict(name=name, steps=9, identical=3 if wrong else 9, wrong=wrong, last_word_checked=checked,
-                    by_chance=not checked)
+    def answer(self, name, wrong="", unchecked="", settings=()):
+        return dict(name=name, steps=9, identical=3 if wrong else 9, wrong=wrong, last_word_unchecked=unchecked,
+                    settings=settings if settings is None else dict(settings))
 
     def test_answers(self):
         good, bad = self.answer("good"), self.answer("bad", "NOT the same: ...")
@@ -205,13 +207,28 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(self.report([], [dict(name="torn", why="x")], seconds=None)[0], 4)
 
     def test_named_answers(self):
-        _, text = self.report([self.answer("a"), self.answer("b", checked=False)], named=True)
+        answers = [self.answer("a"), self.answer("b", unchecked="drawn by chance")]
+        _, text = self.report(answers, named=True)
         self.assertIn("a: 9 of 9 steps identical, every bit\n", text)
-        self.assertIn("every bit (the last word was drawn by chance and is not checked)", text)
+        self.assertIn("every bit (the last word is not checked: drawn by chance)", text)
+        self.assertIn("in 1 of them the last word is not checked: drawn by chance", self.report(answers)[1])
 
     def test_odds(self):
-        self.assertEqual(self.report([self.answer("a")], odds="/o.jsonl"),
-                         (0, "EXACT PROBABILITIES for 1 of 1 answers, in /o.jsonl"))
+        plain, cut = self.answer("a"), self.answer("b", settings=dict(top_p=0.8))
+        code, text = self.report([plain, cut], odds="/o.jsonl")
+        self.assertEqual(code, 0)
+        self.assertIn("EXACT PROBABILITIES for 2 of 2 answers, in /o.jsonl\n   logprobs: the model's own, before", text)
+        self.assertNotIn("after_penalties", text)
+        code, text = self.report([plain, self.answer("c", settings=dict(repetition_penalty=1.05))], odds="/o.jsonl")
+        self.assertEqual(code, 0)
+        self.assertIn("after_penalties: the same after the penalties that 1 of them had", text)
+        code, text = self.report([plain, self.answer("d", settings=dict(guided_decoding=True, frequency_penalty=1.0)),
+                                  self.answer("e", settings=None)], odds="/o.jsonl")
+        self.assertEqual(code, 3)
+        self.assertIn("EXACT PROBABILITIES for 1 of 3", text)
+        self.assertIn("1 more have only the model's own numbers, not those they were served with: guided_decoding and "
+                      "frequency_penalty changed the scores", text)
+        self.assertIn("served with: the receipt does not say which settings it had", text)
 
     def test_other_set_up_and_early_ends(self):
         code, text = self.report([self.answer("a")], differences=["vLLM: the server had 1, this is 2"])
@@ -245,24 +262,39 @@ class WholePathTests(test_receipts.Queue, unittest.TestCase):
     def test_answers(self):
         code, text, err = self.gpuq("replay", self.server[:10])
         self.assertEqual(code, 0, text + err)
-        self.assertIn("vLLM gets 0.77 of the card's 24.0 GiB", text)  # 20 GiB of the job's budget, less the spare part
+        self.assertIn("vLLM gets 0.72 of the card's 24.0 GiB", text)  # as the server; the budget would allow 0.73
+        self.assertIn("groups destroyed", text)
         self.assertIn("24 OF 24 ANSWERS computed again bit for bit", text)
         job = err.split("submitted ")[1].split()[0]
         code, again, _ = self.gpuq("report", job, "--json")
         report = json.loads(again)["replay"]
         self.assertEqual((code, report["exit_code"], len(report["answers"])), (0, 0, 24))
-        self.assertTrue(any(answer["last_word_checked"] for answer in report["answers"]))
+        unchecked = {answer["name"]: answer["last_word_unchecked"] for answer in report["answers"]}
+        self.assertEqual((unchecked["a2"], unchecked["a1"], unchecked["a4"], unchecked["a8"]), (
+            "", "drawn by chance", "guided_decoding acted on it",
+            "repetition_penalty and frequency_penalty and presence_penalty acted on it"))
+        self.assertIn("in 1 of them the last word is not checked: guided_decoding acted on it", text)
 
     def test_odds(self):
-        code, text, err = self.gpuq("replay", self.server, "kettle", "a0", "--odds", "odds.jsonl")
-        self.assertEqual(code, 0, text + err)
-        self.assertIn("EXACT PROBABILITIES for 2 of 2 answers", text)
-        rows = [json.loads(line) for line in (self.folder / "odds.jsonl").read_text().splitlines()]
-        self.assertEqual(sorted(row["name"] for row in rows), ["a0", "kettle"])
-        for row in rows:
+        """Compared with what the server itself had, in every digit; the made-up vLLM kept it."""
+        code, text, err = self.gpuq("replay", self.server, "--odds", "odds.jsonl")
+        self.assertEqual(code, 3, text + err)  # number 4 had a grammar: what that did is not known
+        self.assertIn("EXACT PROBABILITIES for 23 of 24 answers", text)
+        self.assertIn("after the penalties that 5 of them had", text)
+        self.assertIn("1 more have only the model's own numbers, not those they were served with: guided_decoding",
+                      text)
+        truth = json.loads((self.folder / "truth.json").read_text())
+        rows = {row["name"]: row for row in map(json.loads, (self.folder / "odds.jsonl").read_text().splitlines())}
+        self.assertEqual(len(rows), 24)
+        for name, row in rows.items():
+            if name == "a4":
+                self.assertFalse(row["exact"])
+                self.assertNotEqual(row["logprobs"], truth["reported"][name])
+                continue
             self.assertTrue(row["exact"])
-            self.assertEqual(len(row["logprobs"]), len(row["answer"]))
-            self.assertTrue(all(value is not None and value <= 0 for value in row["logprobs"]))
+            self.assertEqual(row["logprobs"], truth["reported"][name])
+            self.assertEqual("after_penalties" in row, name in ("a3", "a8", "a13", "a18", "a23"))
+            self.assertEqual(row.get("after_penalties", row["logprobs"]), truth["drawn_with"][name])
 
     def test_a_changed_story_and_another_version(self):
         """One word of one answer is changed: only that answer is not the same any more."""
@@ -271,13 +303,34 @@ class WholePathTests(test_receipts.Queue, unittest.TestCase):
         forged = next(line for line in lines if line.get("name") == "a2")
         forged["answer"][-1] += 1  # drawn at temperature 0
         (self.folder / "forged.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
-        code, text, _ = self.gpuq("replay", "forged.jsonl", "--gpu-share", "100", "--gpu-gb", "20", "--gb", "2",
-                                  MADE_UP_VERSION="0.9.3")
+        gpu = ("--gpu-share", "100", "--gpu-gb", "20", "--gb", "2")
+        code, text, _ = self.gpuq("replay", "forged.jsonl", *gpu, "--odds", "odds2.jsonl")
+        self.assertEqual(code, 3)
+        self.assertIn("NOT the same: the last word is another one", text)  # noticed with --odds as well
+        self.assertIn("EXACT PROBABILITIES for 22 of 24", text)
+        code, text, _ = self.gpuq("replay", "forged.jsonl", *gpu, MADE_UP_VERSION="0.9.3")
         self.assertEqual(code, 3)
         self.assertIn("a2: ", text)
         self.assertIn("NOT the same: the last word is another one", text)
         self.assertIn("23 OF 24 ANSWERS", text)
         self.assertIn("vLLM: the server had 0.9.2, this is 0.9.3", text)
+
+    def test_receipts_that_do_not_know_their_settings(self):
+        """Of the first version: the steps are checked, for the last word and the probabilities nothing is promised."""
+        source = Path(self.home) / "jobs" / self.server / gpuq_receipts.FILE
+        head, *notes = [json.loads(line) for line in source.read_text().splitlines()]
+        old = {key: head[key] for key in ("engine", "deep", "torch", "card")}
+        notes = [{key: value for key, value in line.items() if key != "settings"} for line in notes[:4]]
+        (self.folder / "old.jsonl").write_text("".join(json.dumps(line) + "\n" for line in (old, *notes)))
+        gpu = ("--gpu-share", "100", "--gpu-gb", "20", "--gb", "2")
+        code, text, _ = self.gpuq("replay", "old.jsonl", *gpu)
+        self.assertEqual(code, 0)
+        self.assertIn("4 OF 4 ANSWERS", text)
+        self.assertIn("not checked: the receipt does not say which settings the answer had", text)
+        code, text, _ = self.gpuq("replay", "old.jsonl", *gpu, "--odds", "old-odds.jsonl")
+        self.assertEqual(code, 3)
+        self.assertIn("EXACT PROBABILITIES for 0 of 4", text)
+        self.assertIn("4 more have only the model's own numbers", text)
 
     def test_a_cache_that_is_too_small(self):
         code, text, _ = self.gpuq("replay", self.server, "kettle", MADE_UP_BLOCKS="20")
