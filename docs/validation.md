@@ -5,6 +5,24 @@ Noona was called gpuq until 25 December 2026. The runs before that day used the 
 The queue's first test on a DGX Spark is at the end. Everything else ran on rented servers with one card, in real virtual
 machines with systemd. Numbers of single features stand on their own pages.
 
+## The new name, 25 December 2026
+
+A rented RTX 3060, 12 GB, in a virtual machine with systemd. PyTorch 2.5.1, vLLM 0.9.2, Qwen 2.5 3B.
+
+- **From gpuq to Noona.** The first gpuq release was installed with finished jobs, a running and two waiting ones, a pause and a
+  CPUAffinity drop-in. Noona refused while the job ran. A Noona broken on purpose gave up, and gpuq answered again 2.6 s later with
+  its files, history and pause. The real change took 1.3 s: history, logs, pause, waiting jobs and drop-in were all there, and
+  the command `gpuq` reached the same queue. Installing the old gpuq again never left two queues running.
+- **Power cut with jobs running:** the running job is lost and not started again, the waiting GPU job is held, the black box
+  has every second up to 7.9 s before the next boot. After an orderly reboot the pause and the history were still there.
+- **Every feature on the card:** 199 of 199 usable answers computed again (the model had said nothing in the 200th), 16,673 of 16,673
+  word probabilities equal what the server told, the planted sentence found; `replay --try` 8 of 8; `check` 5 of 5; duel
+  8.4 times; eyetest, insights and sources right. `dial` and `gate` ran only in the unit tests.
+- All unit tests with the card visible, and the real systemd tests. Two faults were in the tests, none in the tool: a clean-up
+  that PyTorch 2.5 does not survive, and `check` asking for 12 GB on a card with 11.3.
+
+Not tested: the change on the owner's own DGX Spark.
+
 ## The whole tool in one piece, 24 and 25 December 2026
 
 Three rented servers with driver 535, an ordinary user, `noona install --blackbox`, everything through the installed `noona`
