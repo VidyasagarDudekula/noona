@@ -164,6 +164,19 @@ class LookTests(unittest.TestCase):
         self.look(Writer(), self.images)
         self.assertTrue(torch.equal(before, self.images))
 
+    def test_word_vectors_with_a_largest_length_stay_as_they_are(self):
+        """Such a table cuts the vectors it hands out, for good. A look asks for words the program did not use."""
+        class Cut(Text):
+            def __init__(self):
+                super().__init__()
+                table = next(m for m in self.modules() if isinstance(m, nn.Embedding))
+                table.max_norm = 0.01
+        model = Cut()
+        before = {name: value.clone() for name, value in model.state_dict().items()}
+        self.look(model, torch.full((2, 32), 7))
+        for name, value in model.state_dict().items():
+            self.assertTrue(torch.equal(value, before[name]), name)
+
     def test_rows_that_mix(self):
         self.assertEqual(self.look(Text(mix_rows=True), self.ids)[0]["neighbours"]["level"], "problem")
         self.assertEqual(self.look(Image(norm=True), self.images)[0]["neighbours"]["level"], "fact")

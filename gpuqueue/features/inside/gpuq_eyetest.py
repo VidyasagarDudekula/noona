@@ -288,7 +288,9 @@ def look(torch, model, args, kwargs):
     coarse = [torch.finfo(p.dtype).eps for p in model.parameters() if p.is_floating_point()]
     if torch.is_autocast_enabled(x.device.type):
         coarse.append(torch.finfo(torch.get_autocast_dtype(x.device.type)).eps)
-    buffers = [(b, b.detach().clone()) for b in model.buffers()]
+    # What a mere run can change: buffers (batch norm averages), and word vectors that are cut to a largest length.
+    fragile = [*model.buffers(), *(m.weight for m in model.modules() if getattr(m, "max_norm", None) is not None)]
+    saved = [(tensor, tensor.detach().clone()) for tensor in fragile]
 
     def call(value):
         with torch.random.fork_rng(devices=devices):  # the same dice for every run: dropout drops the same places
@@ -303,9 +305,9 @@ def look(torch, model, args, kwargs):
 
     def restore():
         with torch.no_grad():
-            for buffer, before in buffers:
-                if not torch.equal(buffer, before):
-                    buffer.copy_(before)
+            for tensor, before in saved:
+                if not torch.equal(tensor, before):
+                    tensor.copy_(before)
 
     def plain(value):
         try:
@@ -420,6 +422,13 @@ def install(torch):
 def read(path):
     with open(path) as stream:
         return [json.loads(line) for line in stream]
+
+
+def status(reports):
+    """3 a problem was seen, 4 nothing could be looked at, 0 else."""
+    if any(finding["level"] == "problem" for report in reports for finding in report["findings"]):
+        return 3
+    return 4 if all("error" in report for report in reports) else 0
 
 
 def tell(reports):

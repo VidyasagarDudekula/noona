@@ -39,6 +39,23 @@ class BudgetTests(unittest.TestCase):
     def test_never_below_what_the_program_already_holds(self):
         self.assertEqual(self.fractions("10", reserved_gb=11), [11, 24])
 
+    def test_a_limit_the_program_set_itself_comes_back(self):
+        from types import SimpleNamespace
+        import gpuq_budget
+        said = []
+        card = SimpleNamespace(is_available=lambda: True, is_initialized=lambda: True, current_device=lambda: 0,
+                               get_device_properties=lambda d: SimpleNamespace(total_memory=24 * gpuq_budget.GIB),
+                               memory_reserved=lambda: 0, set_per_process_memory_fraction=lambda share, card=None: said.append(share))
+        torch_ = SimpleNamespace(cuda=card)
+        with patch.dict(gpuq_budget.own_limit, clear=True), patch.dict(os.environ, {"GPUQ_GPU_GB": "10"}):
+            gpuq_budget.remember_limits(torch_)
+            card.set_per_process_memory_fraction(0.25)
+            with gpuq_budget.within_budget(torch_):
+                pass
+            with gpuq_budget.within_budget(torch_):  # its own small limit counts, and is still known the second time
+                pass
+        self.assertEqual(said, [0.25] * 5)
+
     def test_without_a_declaration_nothing_is_limited(self):
         self.assertEqual(self.fractions(""), [])
 
@@ -131,6 +148,27 @@ class RealGenerationTests(unittest.TestCase):
             plain = self.m.generate([self.prompt], 20)[0][0]
             self.assertTrue(insights.trimmed(self.m, self.prompt, 50, [list(range(50))] * 3, plain)[0])  # nothing cut: the plain answer
             self.assertFalse(insights.trimmed(self.m, self.prompt, 50, [keep] * 3, plain)[0])
+
+    def test_the_dice_of_the_program_stay_as_they_are(self):
+        import transformers.generation.utils as generation
+        def roll(look):
+            original = generation.GenerationMixin.generate
+            torch.manual_seed(5)
+            try:
+                if look:
+                    with patch.object(insights.atexit, "register"):
+                        insights.install(torch, generation)
+                with contextlib.redirect_stderr(io.StringIO()), patch.object(insights, "ENOUGH", 8):
+                    for start in (0, 20):
+                        self.model.generate(torch.tensor([self.prompt[start:start + 40]]), max_new_tokens=8, do_sample=False)
+                return torch.rand(3).tolist()
+            finally:
+                generation.GenerationMixin.generate = original
+        looked = []
+        real = insights.examine
+        with patch.object(insights, "examine", lambda *a: looked.append(1) or insights.speed_limit(insights.Model(a[0], a[1]))):
+            self.assertEqual(roll(False), roll(True))
+        self.assertEqual(looked, [1])
 
     def test_only_plain_greedy_generation_is_recorded(self):
         import transformers.generation.utils as generation

@@ -23,7 +23,8 @@ Exit status, the same everywhere: 0 the good answer (faster, every bit the same,
 the answer is another one, 4 it could not be tested and the text says why, 5 the job is still running. Anything else is a
 failure of the job itself.
 
-`gpuq report ID` shows the result of either kind again.
+`gpuq report ID` shows the result of either kind again, with the same exit status. For that a look has FILE (its name in the
+job's folder), read(path), tell(data) -> lines and status(data).
 """
 import importlib
 import json
@@ -33,6 +34,9 @@ import shutil
 import subprocess
 import sys
 
+from ..policy import TERMINAL
+
+GOOD, OTHER, CANNOT, RUNNING = 0, 3, 4, 5  # exit status, see above
 COMMANDS = ("duel", "replay", "why", "check", "dial", "sources", "gate")
 LOOKS = ("eyetest", "insights", "receipts")
 INSIDE = Path(__file__).resolve().parent / "inside"
@@ -94,25 +98,32 @@ def run_in_job(home, name, spec, command):
 
 
 def result(home, name, job):
-    """The finished report of a feature's job, or None if it left none."""
+    """The finished report of a feature's job, or None if it left none. The job has the last word: a good result does not
+    count if the job was stopped or failed after it had been saved."""
     try:
         report = json.loads((job_folder(home, job["id"]) / f"{name}.json").read_text())
     except FileNotFoundError:
         return None
-    return load(name).final(report, job)
+    report = load(name).final(report, job)
+    if report["exit_code"] == GOOD and job["state"] in TERMINAL and job["state"] != "succeeded":
+        report["text"] = f"NOT FINISHED, the job {job['state']}: {job['reason']}. Until then:\n{report['text']}"
+        report["exit_code"] = CANNOT
+    return report
 
 
 def findings(home, job):
-    """Everything features left in a job's folder: ({feature: data}, lines of text, exit status or None)."""
-    folder, found, lines, code = job_folder(home, job["id"]), {}, [], None
+    """Everything features left in a job's folder: ({feature: data}, lines of text, exit status). Of several the worst."""
+    folder, found, lines, codes = job_folder(home, job["id"]), {}, [], []
     for name in COMMANDS:
         report = result(home, name, job)
         if report is not None:
-            found[name], code = report, report["exit_code"]
+            found[name] = report
             lines.append(report["text"])
+            codes.append(report["exit_code"])
     for look in LOOKS:
         module = importlib.import_module(f"{__name__}.inside.gpuq_{look}")
         if (folder / module.FILE).exists():
             found[look] = module.read(folder / module.FILE)
             lines += module.tell(found[look])
-    return found, lines, code
+            codes.append(module.status(found[look]))
+    return found, lines, max(codes, default=CANNOT)

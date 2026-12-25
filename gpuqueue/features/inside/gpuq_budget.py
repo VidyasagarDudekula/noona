@@ -5,6 +5,21 @@ import os
 
 GIB = 1024 ** 3
 CONTEXT_GB = 0.6  # of a CUDA process lies outside of what PyTorch counts
+own_limit = {}    # {card: share}, as the program itself set it
+
+
+def remember_limits(torch):
+    """Notes a limit the program sets for itself, so that it can be put back: older versions of PyTorch cannot be asked.
+    Called right after the program has imported torch."""
+    if not hasattr(torch, "cuda"):
+        return
+    set_limit = torch.cuda.set_per_process_memory_fraction
+
+    def noted(fraction, device=None):
+        set_limit(fraction, device)
+        own_limit[torch.cuda.current_device()] = fraction  # gpuq knows only machines with one card
+    noted.plain = set_limit
+    torch.cuda.set_per_process_memory_fraction = noted
 
 
 @contextlib.contextmanager
@@ -13,12 +28,14 @@ def within_budget(torch):
     if not budget or not torch.cuda.is_available() or not torch.cuda.is_initialized():
         yield
         return
-    total = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
-    before = getattr(torch.cuda, "get_per_process_memory_fraction", lambda: 1.0)()
+    set_limit = getattr(torch.cuda.set_per_process_memory_fraction, "plain", torch.cuda.set_per_process_memory_fraction)
+    card = torch.cuda.current_device()
+    total = torch.cuda.get_device_properties(card).total_memory
+    before = own_limit.get(card, 1.0)
     # What the program holds already is its own business: never less than that.
     allowed = max((budget - CONTEXT_GB) * GIB, torch.cuda.memory_reserved())
-    torch.cuda.set_per_process_memory_fraction(min(before, allowed / total))
+    set_limit(min(before, allowed / total))
     try:
         yield
     finally:
-        torch.cuda.set_per_process_memory_fraction(before)
+        set_limit(before)

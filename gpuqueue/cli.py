@@ -132,7 +132,7 @@ def show_report(home, job, json_output):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     print(json.dumps(found) if json_output else "\n".join(lines))
-    return code or 0
+    return code
 
 
 def show_result(home, name, job, json_output):

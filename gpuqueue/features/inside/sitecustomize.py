@@ -7,9 +7,12 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def eyetest(torch):
-    import gpuq_eyetest
-    gpuq_eyetest.install(torch)
+def torch_is_there(torch):
+    import gpuq_budget
+    gpuq_budget.remember_limits(torch)
+    if "eyetest" in WANTED:
+        import gpuq_eyetest
+        gpuq_eyetest.install(torch)
 
 
 def insights(generation):
@@ -50,9 +53,15 @@ class After:
         return spec
 
 
-STEPS = dict(eyetest=("torch", eyetest), insights=("transformers.generation.utils", insights),
-             receipts=("vllm.v1.worker.gpu_model_runner", receipts))
-sys.meta_path.insert(0, After(dict(STEPS[look] for look in os.environ.get("GPUQ_LOOK", "eyetest").split(",") if look in STEPS)))
+WANTED = os.environ.get("GPUQ_LOOK", "eyetest").split(",")
+steps = {}
+if "eyetest" in WANTED or "insights" in WANTED:
+    steps["torch"] = torch_is_there
+if "insights" in WANTED:
+    steps["transformers.generation.utils"] = insights
+if "receipts" in WANTED:
+    steps["vllm.v1.worker.gpu_model_runner"] = receipts
+sys.meta_path.insert(0, After(steps))
 for folder in [p for p in sys.path if os.path.abspath(p or ".") != HERE]:
     if os.path.isfile(os.path.join(folder, "sitecustomize.py")):
         spec = importlib.util.spec_from_file_location("sitecustomize", os.path.join(folder, "sitecustomize.py"))

@@ -519,6 +519,12 @@ def read(path):
         return json.load(stream)
 
 
+def status(found):
+    """4 no question could be answered, 0 else: waste is a finding, not a fault."""
+    answered = any(isinstance(value, dict) and "error" not in value for value in found.values())
+    return 0 if answered else 4
+
+
 def tell(found):
     """The findings in plain words, the largest promise first."""
     lines, f = [], {k: v for k, v in found.items() if v and "error" not in v}
@@ -587,7 +593,8 @@ def install(torch, generation):
         state["busy"] = True
         from gpuq_budget import within_budget
         try:
-            with within_budget(torch):
+            cards = [torch.cuda.current_device()] if torch.cuda.is_available() and torch.cuda.is_initialized() else []
+            with within_budget(torch), torch.random.fork_rng(devices=cards):  # the program's own dice stay as they are
                 found = examine(torch, state["model"], tokenizer_of(state["model"]), state["records"])
             text = tell(found)
         except Exception as exc:  # never the reason why a job fails
