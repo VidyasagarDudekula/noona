@@ -287,7 +287,7 @@ class Recorder:
         engine = dict(model=name, max_model_len=model.max_model_len, dtype=str(model.dtype).split(".")[-1],
                       quantization=model.quantization, enforce_eager=bool(model.enforce_eager),
                       max_num_seqs=schedule.max_num_seqs, max_num_batched_tokens=schedule.max_num_batched_tokens)
-        return dict(engine=engine, deep=self.checksum.deep, **versions())
+        return dict(engine=engine, deep=self.checksum.deep, python=sys.executable, **versions())
 
     def write(self):
         try:

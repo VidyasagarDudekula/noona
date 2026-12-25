@@ -62,6 +62,19 @@ class PrepareTests(Home):
         self.assertEqual((args.gpu_share, args.gpu_gb, args.gb, args.cpus), (60, 11.0, 7.0, 3))
         self.assertEqual(said, "")
 
+    def test_the_python_of_the_server_is_used_again(self):
+        lines = [json.loads(line) for line in self.path.read_text().splitlines()]
+        head = next(line for line in lines if "engine" in line)
+        for python, wanted in ((sys.executable, sys.executable), ("/gone/python", None)):
+            head["python"] = python
+            self.path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+            self.assertEqual(self.prepare("replay", "abc123")[1].python, wanted)
+        self.assertEqual(self.prepare("replay", "abc123", "--python", "mine")[1].python, "mine")
+        head["python"] = sys.executable  # a file from elsewhere must not choose what is started here
+        self.path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        _, args, _ = self.prepare("replay", str(self.path), "--gpu-share", "9", "--gpu-gb", "9")
+        self.assertIsNone(args.python)
+
     def test_what_the_user_says_counts(self):
         _, args, _ = self.prepare("replay", "abc123", "one", "--gpu-share", "90", "--gpu-gb", "15", "--gb", "4",
                                   "--cpus", "1")

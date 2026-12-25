@@ -57,10 +57,19 @@ def find_receipts(args, find):
     need_share(args, f"job {job['id'][:12]} had no GPU")
     args.gb = job["gb"] if args.gb is None else args.gb
     args.cpus = job["cpus"] if args.cpus is None else args.cpus
+    args.python = args.python or server_python(path)
     if job["state"] not in TERMINAL:
         print(f"[gpuq] job {job['id'][:12]} is still {job['state']}: this one waits until there is room for both on "
               f"the card, or until that one has ended (gpuq cancel {job['id'][:12]})", file=sys.stderr)
     return str(path)
+
+
+def server_python(path):
+    """The Python the server ran with has the vLLM that is needed here. Only for the file of our own job: a file that
+    came from elsewhere must not choose what is started on this machine."""
+    head = next((line for line in gpuq_receipts.lines(path) if "engine" in line), {})
+    python = head.get("python")
+    return python if python and os.access(python, os.X_OK) else None
 
 
 def check_answers(path, wanted):

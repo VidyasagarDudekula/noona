@@ -123,7 +123,7 @@ def wait_for_server(b, job):
 
 @step
 def try_model(b):
-    code, out, _ = b.gpuq("replay", *b.gpu(), "--try", b.model, "--engine", '{"max_model_len": 4096}', log="try.txt")
+    code, out, _ = b.gpuq("replay", *b.gpu(), "--python", b.vllm, "--try", b.model, "--engine", '{"max_model_len": 4096}', log="try.txt")
     b.say(code == 0, "replay --try", " ".join(out.split()[-25:]))
 
 

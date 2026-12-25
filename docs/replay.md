@@ -17,8 +17,8 @@ gpuq replay --try MODEL --gpu-share 100 --gpu-gb 20     # can this model be repe
 ```
 
 `JOB` is the ID of the server's job (its first characters are enough) or the path of a receipts file. Nothing has to
-be installed: the recorder is loaded into your unchanged server. `replay` and `why` need the server's Python
-environment (active, or `--python PATH`), the same model and the same kind of card.
+be installed: the recorder is loaded into your unchanged server. `replay` and `why` run with the Python the server ran
+with (with the path of a file: the active one, or `--python PATH`). They need the same model and the same kind of card.
 
 It was built for and measured with **vLLM 0.9.2**. With another version gpuq tries, and says so.
 
