@@ -8,7 +8,10 @@ import time
 import uuid
 
 from . import __version__
+from . import duel
 from .policy import ACTIVE, TERMINAL
+
+EYES = Path(__file__).resolve().parent / "eyes"  # loaded inside a job, by its sitecustomize.py, never by the daemon
 
 GUIDE = """GPUQ agent contract (same Linux account, any repository)
 1. Use gpuq submit or gpuq run for GPU work and substantial CPU/RAM work.
@@ -29,6 +32,10 @@ GUIDE = """GPUQ agent contract (same Linux account, any repository)
 8. --after ID runs only after success. --key KEY deduplicates an identical submission.
 9. Check measurement_valid and interference in the receipt before using timings.
    Exit 78 means the command succeeded but an exclusive measurement was tainted.
+10. To claim that B is faster than A, do not compare two timings: run
+   gpuq duel --gpu-share N --gpu-gb G --json -- COMMAND_A -- COMMAND_B
+   and quote its "text". Exit 0 verdict, 3 not settled, 4 a run failed, 5 still running,
+   78 disturbed. A verdict is about speed; --must-match checks that both did the same work.
 These are resource/lifecycle rules. The queue does not judge workload content.
 A waiting CLI can signal completion to its caller; waking a chat needs host support.
 """
@@ -101,7 +108,8 @@ def pump_log(home, identifier, offset):
         return offset
 
 
-def wait_job(home, identifier, stream=False, json_output=False, notices=()):
+def follow_job(home, identifier, stream):
+    """Blocks until the job has ended, passing its output on if asked to. Returns its final record."""
     job = read_rpc(home, dict(op="get", id=identifier))
     identifier = job["id"]
     offset = 0
@@ -111,6 +119,62 @@ def wait_job(home, identifier, stream=False, json_output=False, notices=()):
         job = read_rpc(home, dict(op="wait", id=identifier, timeout=1 if stream else 25))
     if stream:
         pump_log(home, identifier, offset)
+    return job
+
+
+def show_report(home, identifier, json_output):
+    """The findings kept in the job's folder, in words or as numbers."""
+    sys.path.insert(0, str(EYES))
+    import gpuq_eyetest
+    import gpuq_llm
+    folder, found, lines = Path(home) / "jobs" / identifier, {}, []
+    if (folder / "eyetest.jsonl").exists():
+        found["eyetest"] = [json.loads(line) for line in (folder / "eyetest.jsonl").read_text().splitlines()]
+        lines += [line for report in found["eyetest"] for line in gpuq_eyetest.show(report)]
+    if (folder / "insights.json").exists():
+        found["insights"] = json.loads((folder / "insights.json").read_text())
+        lines += gpuq_llm.tell(found["insights"])
+    if not found:
+        raise ValueError(f"no findings for {identifier}; was it started with --eyetest or --insights? See gpuq logs {identifier}")
+    print(json.dumps(found) if json_output else "\n".join(lines))
+    return 0
+
+
+def job_environment(args):
+    env = dict(os.environ)
+    looks = [name for name in ("eyetest", "insights") if getattr(args, name, False)]
+    if looks:
+        env["GPUQ_LOOK"] = ",".join(looks)
+        env["PYTHONPATH"] = str(EYES) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    return env
+
+
+def duel_command(args, isolation):
+    """What a duel's job runs: gpuq itself, which then runs both commands in turn."""
+    if isolation == "shared":
+        raise ValueError("a duel measures time, so it needs --isolation host (the default) or gpu")
+    a, b = duel.split_commands(args.command)
+    spec = dict(metric=args.metric, lower=args.lower, must_match=args.must_match, same_within=args.same_within / 100,
+                max_pairs=args.max_pairs, warmup=args.warmup, seed=args.seed, max_seconds=args.max_min * 60, cpus=args.cpus)
+    duel.check_spec(spec)
+    return [sys.executable, str(Path(__file__).resolve().parents[1] / "gpuq.py"), "duel-run", json.dumps(spec),
+            *a, "--", *b]
+
+
+def duel_verdict(home, job, json_output):
+    try:
+        report = json.loads((Path(home) / "jobs" / job["id"] / "duel.json").read_text())
+    except FileNotFoundError:
+        raise ValueError(f"no duel result for {job['id']} yet ({job['state']}: {job['reason']}); see gpuq logs") from None
+    report = duel.final(report, job)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    print(json.dumps(report) if json_output else report["text"])
+    return report["exit_code"]
+
+
+def wait_job(home, identifier, stream=False, json_output=False, notices=()):
+    job = follow_job(home, identifier, stream)
     if json_output:
         print(json.dumps(dict(job, notices=list(notices)) if notices else job))
     else:
@@ -129,8 +193,9 @@ def parser():
     root.add_argument("--version", action="version", version=__version__)
     root.add_argument("--home", default=os.environ.get("GPUQ_HOME", str(Path.home() / ".local/state/gpuq")))
     sub = root.add_subparsers(dest="action")
-    for name in ("submit", "run"):
-        p = sub.add_parser(name)
+    for name in ("submit", "run", "duel"):
+        p = sub.add_parser(name, **(dict(help="is B faster than A? gpuq duel [options] -- COMMAND_A -- COMMAND_B")
+                                    if name == "duel" else {}))
         p.add_argument("--name", default="job")
         p.add_argument("--owner", default=os.environ.get("GPUQ_OWNER", os.environ.get("USER", "local")))
         p.add_argument("--session", default=os.environ.get("GPUQ_SESSION", ""))
@@ -143,12 +208,33 @@ def parser():
                        help="GPU memory in GiB a GPU job will use (required with --gpu-share)")
         p.add_argument("--cpu-only", action="store_true")
         p.add_argument("--max-min", type=float, default=180,
-                       help="hard runtime limit in minutes (default 180); 0 is unlimited")
+                       help=f"hard runtime limit in minutes (default {60 if name == 'duel' else 180}); 0 is unlimited")
         p.add_argument("--isolation", choices=["shared", "gpu", "host"], default="shared")
         p.add_argument("--exclusive", action="store_true", help="alias for host isolation")
         p.add_argument("--after", action="append", default=[], metavar="JOB_ID")
         p.add_argument("--key", help="idempotency key for retrying this exact submission")
         p.add_argument("--json", action="store_true")
+        if name != "duel":
+            p.add_argument("--eyetest", action="store_true",
+                           help="PyTorch jobs: report what the model can and cannot see (future tokens, padding, other rows, "
+                                "pixels), once, at its first batch; see gpuq logs")
+            p.add_argument("--insights", action="store_true",
+                           help="Hugging Face language models: after the program's own generate() calls, find what is wasted and prove "
+                                "it by running it (takes minutes of GPU time); see gpuq logs")
+        if name == "duel":
+            p.set_defaults(name="duel", isolation="host", max_min=60)
+            p.add_argument("--metric", metavar="PATTERN",
+                           help="judge a number the programs print, e.g. 'tok/s: ([0-9.]+)', from the last line that fits; "
+                                "higher is better unless --lower (default: how long a run takes)")
+            p.add_argument("--lower", action="store_true", help="with --metric: a lower number is better")
+            p.add_argument("--must-match", metavar="PATTERN",
+                           help="no verdict unless every run prints the same text here, e.g. 'loss=(\\S+)'")
+            p.add_argument("--same-within", type=float, default=0.0, metavar="PERCENT",
+                           help="also stop when any difference is proven smaller than this")
+            p.add_argument("--max-pairs", type=int, default=100)
+            p.add_argument("--warmup", type=int, default=1, help="pairs run first and not counted (default 1)")
+            p.add_argument("--seed", type=int, help="replay the order of an earlier duel")
+            p.add_argument("--result", metavar="JOB_ID", help="show the verdict of an earlier duel")
         p.add_argument("command", nargs=argparse.REMAINDER)
     for name in ("status", "history", "log", "doctor"):
         p = sub.add_parser(name)
@@ -157,6 +243,9 @@ def parser():
             p.add_argument("limit", type=int, nargs="?", default=20)
     p = sub.add_parser("wait")
     p.add_argument("ids", nargs="+")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("report", help="what --eyetest and --insights found in a job")
+    p.add_argument("id")
     p.add_argument("--json", action="store_true")
     for name in ("cancel", "explain"):
         p = sub.add_parser(name)
@@ -174,6 +263,9 @@ def parser():
         sub.add_parser(name)
     p = sub.add_parser("release", help="lift safe mode and every quarantine (asks first unless --yes)")
     p.add_argument("--yes", action="store_true", help="for the owner only: do not ask; the release is recorded with who sent it")
+    p = sub.add_parser("duel-run", help=argparse.SUPPRESS)
+    p.add_argument("spec")
+    p.add_argument("command", nargs=argparse.REMAINDER)
     p = sub.add_parser("worker", help=argparse.SUPPRESS)
     p.add_argument("id")
     return root
@@ -229,14 +321,21 @@ def main(argv=None):
             from .install import install
             install(home)
             return 0
-        if args.action in ("submit", "run"):
-            command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        if args.action == "duel-run":
+            return duel.run_in_job(home, args.spec, args.command)
+        if args.action == "duel" and args.result:
+            return duel_verdict(home, read_rpc(home, dict(op="get", id=args.result)), args.json)
+        if args.action in ("submit", "run", "duel"):
+            isolation = "host" if args.exclusive else args.isolation
+            if args.action == "duel":
+                command = duel_command(args, isolation)
+            else:
+                command = args.command[1:] if args.command[:1] == ["--"] else args.command
             if not command:
                 p.error("provide a command after --")
-            isolation = "host" if args.exclusive else args.isolation
             gpu, notices = gpu_request(args, isolation)
             request = dict(op="submit", name=args.name, owner=args.owner, session=args.session,
-                           project=args.project, cwd=str(Path.cwd()), argv=command, env=dict(os.environ),
+                           project=args.project, cwd=str(Path.cwd()), argv=command, env=job_environment(args),
                            gb=args.gb, gpu_gb=args.gpu_gb, cpus=args.cpus, gpu=gpu, isolation=isolation,
                            max_seconds=args.max_min * 60, after=args.after, key=args.key or uuid.uuid4().hex,
                            notices=notices)
@@ -247,6 +346,11 @@ def main(argv=None):
                 print(json.dumps(dict(job, notices=notices)) if args.json else job["id"])
                 return 0
             print(f"[gpuq] submitted {job['id']} ({job['name']}); Ctrl-C detaches", file=sys.stderr)
+            if args.action == "duel":
+                if not args.json:
+                    print(f"[gpuq] verdict later: gpuq duel --result {job['id']}", file=sys.stderr)
+                final = follow_job(home, job["id"], stream=not args.json)
+                return duel_verdict(home, final, args.json)
             return wait_job(home, job["id"], stream=not args.json, json_output=args.json, notices=notices)
         if args.action == "wait":
             code = 0
@@ -254,6 +358,8 @@ def main(argv=None):
                 current = wait_job(home, identifier, json_output=args.json)
                 code = code or current
             return code
+        if args.action == "report":
+            return show_report(home, read_rpc(home, dict(op="get", id=args.id))["id"], args.json)
         if args.action in ("explain", "cancel"):
             print(json.dumps(rpc(home, dict(op="get" if args.action == "explain" else "cancel", id=args.id)), indent=2))
             return 0

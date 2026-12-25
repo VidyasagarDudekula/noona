@@ -93,6 +93,94 @@ All defaults can be inspected with `doctor`. Edit the numeric settings in
 safety settings there may only be tightened (see the design notes).
 See [configuration and algorithm details](docs/design.md).
 
+## Is it really faster? `gpuq duel`
+
+```sh
+gpuq duel --gpu-share 100 --gpu-gb 8 --must-match 'loss=(\S+)' --metric 'tok/s: ([0-9.]+)' \
+  -- python train.py -- python train.py --compile
+```
+
+Two timings do not show that B beats A: machines drift, warm up and get disturbed. A duel reserves the host, runs
+both commands in pairs whose order a coin decides, and stops by itself once the answer is settled. The result is
+`A` or `B` is faster (by how much, and within what limits), `SAME` (with `--same-within PERCENT`), or not settled.
+
+It judges the time of a whole run, start-up included, unless `--metric` names a number the commands print. There is
+no verdict if a run fails, if the queue saw anything else use the GPU or too much CPU, if `--must-match` shows that both did
+not do the same work, or if one side wins the typical pair but loses on average. Work a command leaves in the
+background counts as its time; a program it leaves running for more than 10 s ends the duel. `--json` gives
+every pair and the seed of the order; `gpuq duel --result ID` shows a result again. Exit status: 0 verdict, 3 not
+settled, 4 a run failed or did different work, 5 still running, 78 disturbed.
+
+**What it promises:** two programs that are the same get a winner in at most 1 of 20 duels, however often it looks
+and however the machine drifts. Worked out exactly for up to 100 pairs, the default: 3.1 %.
+
+**What it does not promise:**
+
+- That the result holds on other machines or inputs, or that the faster program is correct.
+- An answer: it needs at least 7 pairs, and more when timings are noisy. Give long trainings a short version.
+- That one command has no effect on the next. If a run leaves a filled disk cache or a hot GPU behind, the order
+  coin reduces the advantage but cannot remove it.
+- That a rare stall is noticed. A program that hangs once in 20 runs can win 7 pairs first: the verdict is about a typical pair.
+- That a disturbance shorter than the 2 s between two looks is seen. It hits either side with equal chance.
+
+On a machine with fast and slow CPU cores both commands get only the fast ones, if there are enough of them for
+`--cpus`: otherwise the kernel's choice of core can hide the difference. A duel starts and ends the programs many times.
+On a DGX Spark do not duel programs that pin tens of GiB of host memory: the driver's cleanup at each exit can
+stall the machine.
+
+## What can the model actually see? `gpuq run --eyetest`
+
+```sh
+gpuq run --gpu-share 50 --gpu-gb 8 --eyetest -- python train.py
+```
+
+No change to the program. Once, on a few rows of a real batch, gpuq changes part of the input, runs the model again and
+looks which answers move. The result is in the job's log:
+
+```
+[eyetest] What GPT sees (text, input 4 x 64, training mode, 12 extra runs of 4 rows)
+[eyetest] !! The model sees the future: changing only the tokens from place 32 on changed the answer at place 31. [...]
+[eyetest] ok The last answer sees all the way back to the first token (63 back).
+[eyetest] ok Rows of a batch do not affect each other.
+```
+
+(Example output.) **Text models:** answers that depend on later tokens, on padding, on other rows of the batch or on another
+packed document; how many tokens back the last answer really looks; the share of padding. **Image models:** the pixels
+and channels that can never change the answer, drawn as a map (a resize without antialiasing skips most of a large
+image), and rows that affect each other.
+
+An answer that moves proves influence. Changes as small as rounding are checked again on a copy in double precision,
+where rounding vanishes and a leak stays. "Never" means: not one bit moved when all of that part was replaced, in the
+batch that was tried. It says what reaches the answer, not whether that is wrong: BERT is meant to look both ways.
+
+It works for PyTorch models whose first input is a batch of token numbers (rows x places) or images (rows x channels x
+height x width). Training is examined at the 10th call, other use at the first. Random state, buffers and gradients are
+left as they were; Python counters and caches inside a model are not. The key-value cache is switched off while it looks. A leak that needs a longer input than the batch has is not found.
+
+## What does my language model job waste? `gpuq run --insights`
+
+```sh
+gpuq run --gpu-share 100 --gpu-gb 20 --insights -- python answer_questions.py
+```
+
+No change to the program. gpuq records its own `generate()` calls, then puts questions to the same model with the same
+prompts, runs every promising answer for real, and writes the findings to the job's log. `gpuq report ID` shows them
+again, with `--json` as numbers. It takes a few minutes of GPU time.
+
+| Finding | How it is shown |
+| --- | --- |
+| Free seats | Your prompts one by one, then in one batch: tokens per second of both |
+| Prompt diet | Lines are taken out of a prompt until the generated answer would change |
+| Where it reads | The layers and lines of a document that one answer needs. The rest of the document's attention cache is really deleted, then the answer is generated again |
+| Copy meter | Prompt lookup decoding with settings searched on your answers. Only answers that stay identical count |
+| Speed room | Time of a step against the time to read all weights once |
+| Repeated | Prompt tokens that repeat the start of an earlier prompt, and reading them with the cache kept |
+| Decided early | The layer from which the final choice is already the first choice |
+
+Works with Hugging Face models built like Llama (Qwen, Mistral, SmolLM and others) and plain greedy generation; with sampling
+or beam search it says so and does nothing. A finding holds for the prompts it was measured on: which layers and lines
+are needed changes with the question. In half precision a batch can change an answer by rounding; the report counts how many.
+
 ## Completion and agent integration
 
 ```sh
