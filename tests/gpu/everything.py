@@ -28,7 +28,7 @@ def step(function):
 class Bench:
     def __init__(self, options):
         self.out, self.torch, self.vllm = Path(options.out).resolve(), options.torch, options.vllm
-        self.model, self.room = options.model, options.gpu_gb
+        self.model, self.room, self.gb = options.model, options.gpu_gb, options.gb
         self.lines = []
 
     def gpuq(self, *words, log=None, timeout=1500):
@@ -40,7 +40,7 @@ class Bench:
         return done.returncode, done.stdout, done.stderr
 
     def gpu(self, gb=None):
-        return ["--gpu-share", "100", "--gpu-gb", gb or self.room, "--gb", "10"]
+        return ["--gpu-share", "100", "--gpu-gb", gb or self.room, "--gb", self.gb]
 
     def say(self, good, name, what):
         line = f"{'PASS' if good else 'FAIL'} {name}: {what}"
@@ -177,6 +177,7 @@ def main():
     p.add_argument("--model", default="Qwen/Qwen2.5-3B-Instruct")
     p.add_argument("--small", default="Qwen/Qwen2.5-0.5B-Instruct", help="the model of the training check")
     p.add_argument("--gpu-gb", type=float, default=10)
+    p.add_argument("--gb", type=float, default=10, help="CPU memory of each job; loading a model may take as much as its files")
     p.add_argument("--share", type=float, default=0.6, help="vLLM's --gpu-memory-utilization, to go with --gpu-gb")
     p.add_argument("steps", nargs="*", metavar="STEP", help=", ".join(STEPS))
     options = p.parse_args()

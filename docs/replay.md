@@ -97,8 +97,19 @@ clear result, even if the cause is plain to see. Exit status: 0 cause named, 3 n
 
 ## Measured
 
-On 24 December 2026, vLLM 0.9.2, rented RTX 4090 cards, with the prototype this was made from. gpuq's own version
-computes the same thing; the numbers were not measured again with it.
+**With gpuq itself**, as a user meets it: `gpuq run --receipts -- vllm serve`, 200 web requests from 40 clients at once with
+shared beginnings, some sampled, some that hang up; then `gpuq replay JOB --odds` and `gpuq why`. vLLM 0.9.2, compiled
+graphs, up to 64 rows, 24 and 25 December 2026:
+
+| card | model | answers identical | word probabilities equal to what the server told its customers | the planted cause |
+|---|---|---|---|---|
+| RTX 3060 | Qwen2.5 3B | 200 of 200 | 16,734 of 16,734 | found |
+| RTX 3090 | Qwen2.5 3B | 200 of 200 | 16,922 of 16,922 | found |
+ROW-OF-THE-L40
+
+A replay is not quick: 200 answers took 18 minutes on the RTX 3060, because every step is done again with all its rows.
+
+**With the prototype it was made from**, on rented RTX 4090 cards, 24 December 2026:
 
 | set-up (requests arriving all the time, shared beginnings in the cache, up to 64 rows) | answers identical |
 |---|---|
@@ -117,13 +128,14 @@ caught; one word of the answer, 40 of 40; the last word of the answer, 12 of 12 
 question, answer and receipt belong together. It does not show that the operator kept the true receipt: for that, a
 hash of it must be stored where the operator cannot change it.
 
-**Speed of the server.** 1,000 streamed answers over the web, 64 clients at once, Qwen2.5 1.5B: 5,955 words per second
-without receipts, 5,688 with (4.5 % less). Between two words 8.1 and 8.6 ms (middle), 26.9 and 26.3 ms (99th of 100).
-That is about 0.5 ms per step, so it should weigh less on larger, slower models (not measured).
+**Speed of the server.** 1,000 streamed answers over the web, 64 clients at once, Qwen2.5 1.5B, RTX 3090, four warm rounds
+each: 5,152 words per second without receipts, 5,022 with (2.5 % less). Between two words 11.3 and 11.4 ms (middle),
+19.4 and 19.6 ms (99th of 100). It costs the same time per step whatever the model, so it should weigh less on larger,
+slower ones (not measured).
 
-**Exact probabilities.** 3,917 of 3,917 were equal to the ones the server reported, in every digit (`logprobs`;
-`after_penalties` is new and was only tested without a GPU). Scoring the finished text once
-more, the usual way, gave 13 of 3,917, and the weight of a whole answer, which should be 1, came out between 0.24 and
+**Exact probabilities.** See the table above for `logprobs`. A server does not report `after_penalties`, so on a GPU there
+was nothing to compare it with; without one it was compared with vLLM's own function. Scoring a finished text once more,
+the usual way, gave 13 of 3,917 probabilities right, and the weight of a whole answer, which should be 1, came out between 0.24 and
 2.36.
 
 **Does `why` find the right cause?**
@@ -142,7 +154,7 @@ more, the usual way, gave 13 of 3,917, and the weight of a whole answer, which s
 - A request that is thrown out of a full cache and resumed with cached words gets no usable receipt, and the report
   says so. In an overcrowded test 26 of 120 were interrupted; all 11 tested ones with a receipt were identical.
 - A job that runs several engines, one after the other: only the answers of one of them are computed in one replay.
-- Not tested: several GPUs, other cards than the RTX 4090, models above 7B, speculative decoding, LoRA adapters on the
+- Not tested: several GPUs, models above 7B, speculative decoding, LoRA adapters on the
   server, images, newer vLLM versions, experts with limited places.
 
 ## Close relatives

@@ -436,7 +436,7 @@ class RowTests(unittest.TestCase):
 @unittest.skipUnless(torch, "needs PyTorch and transformers")
 class MemoryTests(unittest.TestCase):
     """The scores of a real batch take gigabytes. They are read in pieces, with the same result."""
-    def tables(self, piece, hidden_only):
+    def tables(self, piece, hidden_only, slice_only=False):
         """What is read from one made-up pass, and the size of the largest tensor that was newly made for it."""
         from torch.utils._python_dispatch import TorchDispatchMode
         torch.manual_seed(3)
@@ -451,8 +451,8 @@ class MemoryTests(unittest.TestCase):
                 return output
 
         words, ids = 3000, torch.randint(0, 3000, (2, 40))
-        layer = torch.nn.Linear(16, words, bias=False)
-        hidden = torch.randn(2, 40, 16, requires_grad=True)
+        layer = torch.nn.Linear(256, words, bias=False)
+        hidden = torch.randn(2, 40, 256, requires_grad=True)
         scores = layer(hidden)
         scores.retain_grad()
         torch.nn.functional.cross_entropy(scores[:, :-1].flatten(0, 1), ids[:, 1:].flatten()).backward()
@@ -464,17 +464,20 @@ class MemoryTests(unittest.TestCase):
             if hidden_only:
                 base = SimpleNamespace(embed_tokens=layer)
                 check_watch.Watch._read_hidden_gradient(watch, hidden.grad, forward, base)
+            elif slice_only:  # a trainer that drops the last place hands over a tensor with gaps in memory
+                places = torch.arange(80).reshape(2, 40)[:, :-1].flatten()
+                check_watch.read_score_gradient(scores.grad[:, :-1], scores.detach()[:, :-1], places, forward)
             else:
                 check_watch.read_score_gradient(scores.grad, scores.detach(), None, forward)
         self.assertEqual(forward.want[:, :-1].tolist(), ids[:, 1:].tolist())
         return forward, largest
 
     def test_pieces(self):
-        for hidden_only in (False, True):
-            with self.subTest(hidden_only=hidden_only):
-                whole, _ = self.tables(2 ** 24, hidden_only)
-                pieces, largest = self.tables(9000, hidden_only)
-                self.assertLessEqual(largest, 9000)  # the scores have 240000 numbers, the vectors 48000
+        for how in (dict(hidden_only=False), dict(hidden_only=True), dict(hidden_only=False, slice_only=True)):
+            with self.subTest(**how):
+                whole, _ = self.tables(2 ** 24, **how)
+                pieces, largest = self.tables(9000, **how)
+                self.assertLessEqual(largest, 9000)  # the scores have 240000 numbers, the hidden state 20480
                 self.assertTrue(torch.allclose(whole.weight, pieces.weight, rtol=1e-3))
                 self.assertTrue(torch.allclose(whole.prob, pieces.prob, rtol=1e-3))
                 self.assertAlmostEqual(float(pieces.weight.sum()), 1, places=3)

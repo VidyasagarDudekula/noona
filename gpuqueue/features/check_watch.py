@@ -215,13 +215,13 @@ class Watch:
         vector of the trained word), so the trained word is the one whose vector points exactly that way."""
         score_layer = next((m.lm_head for m in self.model.modules() if hasattr(m, "lm_head")), base.embed_tokens)
         vectors = WordVectors(score_layer.weight.detach())
-        gradient = gradient.float().reshape(-1, gradient.shape[-1])
-        hidden = forward.hidden.float().reshape(gradient.shape)
-        want, weight, prob = empty_tables((len(gradient),))
-        for part in gradient.norm(dim=1).nonzero()[:, 0].split(max(1, min(256, PIECE // len(vectors)))):
-            g = gradient[part]
-            size = g.norm(dim=1)
-            p = torch.softmax(vectors.scores(hidden[part]), -1)
+        sizes = torch.cat([rows.float().norm(dim=1) for rows in in_rows(gradient, PIECE)])
+        want, weight, prob = empty_tables((len(sizes),))
+        for part in sizes.nonzero()[:, 0].split(max(1, min(256, PIECE // len(vectors)))):
+            place = part // gradient.shape[1], part % gradient.shape[1]  # which sequence, and where in it
+            g = gradient[place].float()
+            size = sizes[part]
+            p = torch.softmax(vectors.scores(forward.hidden[place].float()), -1)
             mean = vectors.mean(p)
             distance = (vectors.sizes[None] - 2 * vectors.scores(mean) + (mean ** 2).sum(1)[:, None])
             distance = distance.clamp(min=1e-12) ** .5
@@ -272,6 +272,16 @@ class WordVectors:
         return sum(part @ piece.float() for part, piece in zip(parts, self._pieces))
 
 
+def in_rows(tensor, numbers):
+    """The rows of a tensor (its last dimension) in pieces of at most so many numbers. Never a copy, also not of a slice
+    such as scores[:, :-1], which has gaps in memory."""
+    if tensor.dim() > 2:
+        for part in tensor:
+            yield from in_rows(part, numbers)
+    else:
+        yield from tensor.reshape(-1, tensor.shape[-1]).split(max(1, numbers // tensor.shape[-1]))
+
+
 def squared_size(gradient):
     return sum(float(piece.float().norm()) ** 2 for piece in gradient.reshape(-1).split(PIECE))
 
@@ -285,12 +295,12 @@ def empty_tables(shape):
 @torch.no_grad()
 def read_score_gradient(gradient, scores, places, forward):
     """Fills the tables of a Forward. places: where in the batch the rows of scores belong; None: they are all there."""
-    words = gradient.shape[-1]
-    gradient, scores = gradient.reshape(-1, words), scores.reshape(-1, words)
     if places is None:
-        places = torch.arange(len(gradient), device="cpu")
-    rows = max(1, PIECE // words)
-    for some, g, s in zip(places.split(rows), gradient.split(rows), scores.split(rows)):
+        places = torch.arange(gradient.shape[:-1].numel(), device="cpu")
+    begin = 0
+    for g, s in zip(in_rows(gradient, PIECE), in_rows(scores, PIECE)):
+        some = places[begin:begin + len(g)]
+        begin += len(g)
         lowest, word = g.float().min(-1)
         prob = torch.softmax(s.float(), -1).gather(1, word[:, None])[:, 0]
         trained = lowest < 0
