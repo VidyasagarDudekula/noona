@@ -163,6 +163,7 @@ class Switch:
             raise RuntimeError(f"Noona gave no answer but {', '.join(left)} still runs, so gpuq was not started again: two queues "
                                "would share the GPU. Inspect journalctl --user -u noona.service")
         self.undo()
+        print("noona: gpuq is back as it was" + (" and runs again" if self.running else ""), file=sys.stderr)
 
     def finish(self):
         """Noona answers. The old unit files go out of reach, so that nothing starts the old queue again."""

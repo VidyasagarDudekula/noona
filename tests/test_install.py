@@ -134,8 +134,10 @@ class InstallTests(unittest.TestCase):
                 before, self.ready = self.files(), False
                 with patch.object(time, "sleep", lambda s: None), \
                         patch.object(time, "monotonic", iter(range(0, 1000, 6)).__next__):
-                    with self.assertRaisesRegex(RuntimeError, "did not become ready"):
+                    with self.assertRaisesRegex(RuntimeError, "did not become ready"), \
+                            contextlib.redirect_stderr(io.StringIO()) as err:
                         self.install()
+                self.assertEqual("gpuq is back as it was and runs again" in err.getvalue(), bool(active))
                 after = self.files()
                 after.pop(".config/systemd/user/noona.service")
                 self.assertEqual((after, self.active), (before, set(active)))
