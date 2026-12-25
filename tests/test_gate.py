@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+os.environ["CUDA_VISIBLE_DEVICES"] = ""  # these tests compare with CPU numbers, also on a machine with a card
+
 from gpuqueue import cli
 from gpuqueue.features import chat, gate
 from tests import test_duel, tiny_chat_model as tiny
