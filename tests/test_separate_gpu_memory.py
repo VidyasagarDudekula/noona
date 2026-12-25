@@ -670,7 +670,7 @@ class Reading(unittest.TestCase):
         self.assertTrue(sample["gpu_ok"], sample)
         self.assertEqual(calls, [
             ["nvidia-smi", "--query-gpu=uuid,utilization.gpu", "--format=csv,noheader,nounits"],
-            ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]])
+            ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"]])
         self.assertNotIn("gpu_usable_gb", sample)
 
 

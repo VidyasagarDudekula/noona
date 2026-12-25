@@ -189,6 +189,7 @@ class Scheduler:
         self.config_ignored = tighten_only(self.config, defaults)
         for item in self.config_ignored:
             print(f"config.json: {item['key']}={item['value']!r} ignored: {item['why']}", flush=True)
+        self.telemetry.ask_shared_memory = bool(self.config["stop_over_gpu"])
         self.clock = time.monotonic
         self.capacity = None
         self.host_fresh = False
@@ -731,8 +732,8 @@ class Scheduler:
             return
         found = seen = None
         if not self.separate_memory:
-            seen = self.shared_gpu_use(active)
-            if seen is not None and self.config["stop_over_gpu"]:
+            seen = self.shared_gpu_use(active) if self.config["stop_over_gpu"] else None
+            if seen is not None:
                 found = shared_job_to_stop(active, seen, self.sample["available_gb"], self.config["reserve_gb"])
         elif (self.config["stop_over_gpu"] and self.sample["gpu_ok"]
                 and self.sample.get("gpu_memory_complete", True)):

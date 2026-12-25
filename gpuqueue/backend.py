@@ -160,6 +160,7 @@ class Telemetry:
         self.previous_cpu = None
         self.separate_memory = separate_gpu_memory()
         self.previous_unlisted = None
+        self.ask_shared_memory = False  # where the GPU shares the RAM: also ask how much each process holds
 
     def host(self):
         """/proc only, no driver call (microseconds): read fresh in every tick."""
@@ -185,8 +186,8 @@ class Telemetry:
         sample = dict(gpu_ok=False, external_pids=[], gpu_util=None)
         try:
             gpu = command(["nvidia-smi", "--query-gpu=uuid,utilization.gpu", "--format=csv,noheader,nounits"], timeout=5)
-            processes = command(["nvidia-smi", "--query-compute-apps=pid,used_memory",
-                                 "--format=csv,noheader,nounits"], timeout=5)
+            wanted = "pid,used_memory" if self.ask_shared_memory else "pid"
+            processes = command(["nvidia-smi", f"--query-compute-apps={wanted}", "--format=csv,noheader,nounits"], timeout=5)
             if gpu.returncode or processes.returncode:
                 raise ValueError("nvidia-smi failed")
             rows = gpu.stdout.strip().splitlines()

@@ -30,8 +30,12 @@ def host_defaults(separate_memory, total_gb, cpus=None):
     DGX Spark). With a card that has its own memory it is a tenth of the RAM, at least 2 and at most 12 GiB:
     otherwise a 16 GiB machine could run almost nothing. CPUs likewise: an eighth, at most 2 (with 2 kept back a
     4-core machine ran one or two jobs, a 2-core machine none). And up to 16 jobs at once: there the memory of each
-    job is read, so memory, CPUs and GPU share are the real limits; 4 would leave a big card half empty."""
-    if not separate_memory or total_gb is None:
+    job is read, so memory, CPUs and GPU share are the real limits; 4 would leave a big card half empty.
+    Where the GPU shares the RAM no job is stopped for its GPU memory unless the owner says so in config.json: ending a
+    job with much pinned memory has locked up a DGX Spark."""
+    if not separate_memory:
+        return dict(DEFAULTS, stop_over_gpu=0)
+    if total_gb is None:
         return dict(DEFAULTS)
     return dict(DEFAULTS, reserve_gb=min(DEFAULTS["reserve_gb"], max(2.0, total_gb / 10)), max_jobs=16,
                 reserve_cpus=min(DEFAULTS["reserve_cpus"], cpus / 8) if cpus else DEFAULTS["reserve_cpus"])

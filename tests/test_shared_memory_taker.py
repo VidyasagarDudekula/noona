@@ -45,7 +45,9 @@ class SharedTakerTests(unittest.TestCase):
                 text = apps.format(me=os.getpid()) if "compute-apps" in argv[1] else card
                 return subprocess.CompletedProcess(argv, 0, text, "")
             with patch.object(backend.platform, "machine", lambda: "aarch64"), patch.object(backend, "command", run):
-                sample = backend.Telemetry().gpu([])
+                telemetry = backend.Telemetry()
+                telemetry.ask_shared_memory = True
+                sample = telemetry.gpu([])
             self.assertTrue(sample["gpu_ok"], sample)
             self.assertEqual(list(sample["gpu_pid_gb"].values()), [held])
 
@@ -66,8 +68,10 @@ class SharedStop(SeparateBase):
         change.start()
         self.patches.append(change)
 
-    def run_jobs(self, *declared):
+    def run_jobs(self, *declared, stop=1):
         s = self.scheduler()
+        self.assertEqual((s.config["stop_over_gpu"], s.telemetry.ask_shared_memory), (0, False))  # only the owner turns it on
+        s.config["stop_over_gpu"] = stop
         jobs = []
         for i, gb in enumerate(declared):  # one at a time: a shared card lets the next one in once this one has loaded
             jobs.append(self.gpu(s, f"j{i}", gb))
@@ -89,6 +93,12 @@ class SharedStop(SeparateBase):
         done = s.store.get(greedy["id"])
         self.assertRegex(done["reason"], "held 85.0 GiB .* declared 4, .* 19.0 GiB short .*kept free.*--gpu-gb 80.4$")
         self.assertTrue(any(f.startswith("GPU memory over") for f in done["flags"]))
+
+    def test_off_unless_the_owner_turns_it_on(self):
+        s, (greedy, honest) = self.run_jobs(4, 40, stop=0)
+        self.hold(s, greedy, 85); self.hold(s, honest, 1)
+        self.assertEqual(self.states(s, (greedy, honest)), ["running", "running"])
+        self.assertFalse(s.store.get(greedy["id"]).get("flags"))
 
     def test_over_but_harming_nobody_is_only_flagged(self):
         s, (job,) = self.run_jobs(4)

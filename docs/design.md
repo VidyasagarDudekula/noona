@@ -135,8 +135,12 @@ down then, once it is back).
 On a GPU with its own memory, a job that holds clearly more than its `--gpu-gb` (0.75 GiB and 5 %) is stopped when the
 memory other running jobs declared is no longer free. It ends as failed (125) and the reason gives the size to ask for.
 Nobody is stopped while the others still have their room. The reading comes every 2 s, so a very fast grower can still
-win the race: this is not hard isolation. `"stop_over_gpu": 0` in the configuration only flags such a job. Where the GPU shares the host's RAM it is
-never done: gpuq cannot see there which job took the memory, and ending a job with much pinned memory can stall the machine.
+win the race: this is not hard isolation. `"stop_over_gpu": 0` in the configuration only flags such a job.
+
+Where the GPU shares the host's RAM (DGX Spark) this is **off** unless the owner writes `"stop_over_gpu": 1` into the
+configuration. Off, a job can take far more than it declared, unseen, and an honest job beside it fails. On, gpuq also asks
+the driver every 2 s how much each process holds, and stops the job that took too much; but ending a job with much
+pinned memory has locked up a DGX Spark. Both were measured only in part: [gb10.md](gb10.md).
 
 ## GPUs with their own memory
 
