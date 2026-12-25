@@ -17,6 +17,32 @@ except ImportError:
     torch = None
 
 
+class BudgetTests(unittest.TestCase):
+    """The extra work of a look stays within what the job declared. A made-up card of 24 GiB."""
+    def fractions(self, budget, reserved_gb=0.0, fail=False):
+        from types import SimpleNamespace
+        from gpuq_budget import GIB, within_budget
+        said = []
+        card = SimpleNamespace(is_available=lambda: True, is_initialized=lambda: True, current_device=lambda: 0,
+                               get_device_properties=lambda d: SimpleNamespace(total_memory=24 * GIB),
+                               memory_reserved=lambda: reserved_gb * GIB, set_per_process_memory_fraction=said.append)
+        with patch.dict(os.environ, {"GPUQ_GPU_GB": budget}):
+            with contextlib.suppress(MemoryError), within_budget(SimpleNamespace(cuda=card)):
+                if fail:
+                    raise MemoryError
+        return [round(x * 24, 2) for x in said]
+
+    def test_limit_and_back(self):
+        self.assertEqual(self.fractions("10"), [9.4, 24])
+        self.assertEqual(self.fractions("10", fail=True), [9.4, 24])
+
+    def test_never_below_what_the_program_already_holds(self):
+        self.assertEqual(self.fractions("10", reserved_gb=11), [11, 24])
+
+    def test_without_a_declaration_nothing_is_limited(self):
+        self.assertEqual(self.fractions(""), [])
+
+
 class CountingTests(unittest.TestCase):
     def test_lookup_steps(self):
         prompt = list(range(100, 140))

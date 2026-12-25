@@ -427,8 +427,10 @@ def tell(reports):
 
 
 def examine(torch, model, args, kwargs):
+    from gpuq_budget import within_budget
     try:
-        report = look(torch, model, args, kwargs)
+        with within_budget(torch):
+            report = look(torch, model, args, kwargs)
         if report is None:
             return False
         text = show(report)

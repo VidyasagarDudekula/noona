@@ -585,8 +585,10 @@ def install(torch, generation):
                 print(f"[insights] No report: only plain greedy generation is examined, this program uses {state['skipped']}.", file=sys.stderr, flush=True)
             return
         state["busy"] = True
+        from gpuq_budget import within_budget
         try:
-            found = examine(torch, state["model"], tokenizer_of(state["model"]), state["records"])
+            with within_budget(torch):
+                found = examine(torch, state["model"], tokenizer_of(state["model"]), state["records"])
             text = tell(found)
         except Exception as exc:  # never the reason why a job fails
             found, text = dict(error=str(exc)[:300]), [f"not possible: {type(exc).__name__}: {exc}"[:300]]
