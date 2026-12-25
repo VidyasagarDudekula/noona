@@ -578,7 +578,10 @@ class ScriptTests(Folder):
     @unittest.skipUnless(torch and torch.cuda.is_available(), "needs a GPU: set CUDA_VISIBLE_DEVICES=0")
     def test_on_the_gpu(self):
         """The same, with the model and PyTorch's default device on the GPU."""
-        self.addCleanup(torch.set_default_device, None)
+        def no_default():
+            torch.set_default_device(None)  # PyTorch 2.5 keeps the None, and torch.get_default_device() then fails
+            vars(getattr(torch, "_GLOBAL_DEVICE_CONTEXT", self)).pop("device_context", None)
+        self.addCleanup(no_default)
         lora = dict(trainable="lora", lora_targets=["q_proj", "v_proj"])
         for way, wanted, kinds in (("right", {}, []), ("left", {}, []), ("no scores", {}, []), ("lora", lora, []),
                                    ("packed", dict(packing=True, model="taught"), []),
@@ -587,7 +590,7 @@ class ScriptTests(Folder):
                                    ("dropout", dict(model="taught"), ["other: model sees something else"])):
             with self.subTest(way=way):
                 report = self.check(way, dict(wanted, device="cuda"))
-                torch.set_default_device(None)
+                no_default()
                 self.assertEqual(self.kinds(report), kinds, report["text"])
                 self.assertEqual((report["unused"], report["notes"]), (["device"], []))
 

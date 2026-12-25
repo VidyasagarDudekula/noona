@@ -101,8 +101,10 @@ def receipts(b):
     kept = b.noona("report", submitted, "--json")[1]
     (b.out / "receipts-report.json").write_text(kept)
     b.say(bool(report), "receipts", " | ".join(report.splitlines()[:2])[:200])
-    code, out, _ = b.noona("replay", submitted, "--odds", b.out / "odds.jsonl", log="replay.txt")
-    b.say(code == 0, "replay, all answers", " ".join(out.split()[-40:])[-300:])
+    code, out, _ = b.noona("replay", submitted, "--odds", b.out / "odds.jsonl", log="replay.txt", timeout=3000)
+    exact, asked = map(int, re.search(r"EXACT PROBABILITIES for (\d+) of (\d+)", out).groups())
+    silent = out.count("it ended before the first word")  # nothing was said, so there is nothing to compute: exit status 3
+    b.say(exact + silent == asked and code == (3 if silent else 0), "replay, all answers", " ".join(out.split()[-40:])[-300:])
     served, computed = compare_odds(answers, b.out / "odds.jsonl")
     b.say(served > 1000 and computed == served, "odds", f"{computed} of {served} word probabilities equal what the server told")
     code, out, _ = b.noona("why", submitted, told["id"], "--good", r"\b48\b", log="why.txt")
@@ -156,7 +158,7 @@ def check(b):
                                    schedule="linear", warmup=1, steps=4, accumulate=1, weight_decay=0.01)))
     wanted = dict(none="", shifted="shifted", prompt="prompt", frozen="never move", wrong="wrong words")
     for fault, word in wanted.items():
-        code, out, _ = b.noona("check", *b.gpu(12), job, "--python", b.torch, "--", PROGRAMS / "train.py", job, fault, log=f"check-{fault}.txt")
+        code, out, _ = b.noona("check", *b.gpu(min(12, b.room)), job, "--python", b.torch, "--", PROGRAMS / "train.py", job, fault, log=f"check-{fault}.txt")
         good = (code == 0) if fault == "none" else (code == 3 and word in out)
         b.say(good, f"check, fault: {fault}", next((x.strip() for x in out.splitlines() if word and word in x), f"exit {code}")[:200])
 
