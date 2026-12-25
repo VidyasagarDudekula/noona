@@ -64,8 +64,8 @@ takes defaults from the model's `generation_config`, and Qwen2.5, for one, sets 
 | `heat`, `settings` | the temperature, and the settings that were active; `null` if an old receipt does not say |
 | `exact` | `true` if every bit was the same and nothing but penalties changed the scores after the model |
 
-For the probability a word was really drawn with, apply `heat`, `top_p`, `top_k` and `min_p` to `after_penalties`, or to
-`logprobs` if there is none. With a grammar, `logit_bias`, `min_tokens`, allowed or bad words, or if the settings are not
+The probability a word was really drawn with, after temperature, `top_p`, `top_k` and `min_p`, is in none of them, and it
+cannot be worked out from them: that needs the scores of all other words too. With a grammar, `logit_bias`, `min_tokens`, allowed or bad words, or if the settings are not
 known, `exact` is `false`: then there are only the model's own numbers. The report counts those answers separately.
 
 `--try` serves 24 made-up requests at once and computes 8 of them again, twice. `--engine '{"dtype": "float16"}'`

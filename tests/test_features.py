@@ -59,6 +59,7 @@ class ResultTests(unittest.TestCase):
             self.assertIn("NOT FINISHED", report["text"])
             self.assertIn("disk full", report["text"])
         self.assertEqual(self.result(3, "failed")["exit_code"], 3)
+        self.assertEqual(self.result(0, "running")["exit_code"], 5)
 
     def test_the_exit_status_of_a_look(self):
         problem = dict(model="M", findings=[dict(kind="future", level="problem", text="sees the future")])
@@ -76,6 +77,8 @@ class ResultTests(unittest.TestCase):
         found, lines, code = features.findings(self.home, self.job)
         self.assertEqual((list(found), code), (["insights"], 0))
         self.assertIn("from layer 3 of 4 on", " ".join(lines))
+        for state, wanted in (("running", 5), ("cancelled", 0), ("failed", 0)):
+            self.assertEqual(features.findings(self.home, dict(self.job, state=state))[2], wanted)
 
 
 if __name__ == "__main__":

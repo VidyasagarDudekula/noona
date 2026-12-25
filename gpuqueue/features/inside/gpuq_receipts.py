@@ -328,9 +328,10 @@ class Recorder:
                         break
                     stream.write(line)
                     written += len(line)
+                    ending = self.ending  # asked before "empty": a receipt that comes in between is not the last one
                     if self.waiting.empty():
                         stream.flush()
-                        if self.ending:
+                        if ending:
                             break
                 if self.stopped:
                     stream.write(json.dumps(dict(stopped=self.stopped)) + "\n")

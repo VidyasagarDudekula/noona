@@ -105,7 +105,9 @@ def result(home, name, job):
     except FileNotFoundError:
         return None
     report = load(name).final(report, job)
-    if report["exit_code"] == GOOD and job["state"] in TERMINAL and job["state"] != "succeeded":
+    if report["exit_code"] == GOOD and job["state"] not in TERMINAL:
+        report["exit_code"] = RUNNING
+    elif report["exit_code"] == GOOD and job["state"] != "succeeded":
         report["text"] = f"NOT FINISHED, the job {job['state']}: {job['reason']}. Until then:\n{report['text']}"
         report["exit_code"] = CANNOT
     return report
@@ -125,5 +127,6 @@ def findings(home, job):
         if (folder / module.FILE).exists():
             found[look] = module.read(folder / module.FILE)
             lines += module.tell(found[look])
-            codes.append(module.status(found[look]))
+            # What a look has seen stays true if the program fails later, and a server is meant to be cancelled one day.
+            codes.append(module.status(found[look]) if job["state"] in TERMINAL else RUNNING)
     return found, lines, max(codes, default=CANNOT)

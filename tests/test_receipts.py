@@ -547,6 +547,33 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(note["requests"]["0"]["cached"], [["1", 0], ["1", 1]])
         self.assertEqual(len(note["requests"]["1"]["work"]), 1)
 
+    def test_a_receipt_that_comes_while_the_file_is_flushed_at_the_end(self):
+        self.record()
+        recorder, last = self.recorder, dict(name="the last one")
+
+        class Stream:
+            """Between "nothing is waiting" and "is this the end?" the server hands over its last receipt and ends."""
+            def __init__(self, stream):
+                self.stream = stream
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                self.stream.close()
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+            def flush(self):
+                self.stream.flush()
+                if not recorder.ending:
+                    recorder.waiting.put_nowait(last)
+                    recorder.end()
+        recorder.waiting.put_nowait(None)
+        recorder.pen.join(10)
+        recorder.stream = Stream(open(self.path, "a"))
+        recorder.waiting.put_nowait(dict(name="one before"))
+        recorder.write()
+        with open(self.path) as stream:
+            self.assertEqual([json.loads(line).get("name") for line in stream][1:], ["one before", "the last one"])
+
     def test_interrupted(self):
         self.record()
         self.engine.add("a", list(range(9)), [1, 2, 3])
