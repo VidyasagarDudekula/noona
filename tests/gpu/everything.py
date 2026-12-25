@@ -122,15 +122,19 @@ def compare_odds(answers, path):
 
 
 def wait_for_server(b, job):
-    for _ in range(300):
+    """Up to 5 minutes from its start; the time it waits for its turn in the queue does not count."""
+    began = None
+    while began is None or time.time() - began < 300:
         try:
             urllib.request.urlopen(f"http://localhost:{PORT}/health", timeout=2)
             return
         except OSError:
             state = json.loads(b.gpuq("explain", job)[1])["state"]
-            if state in ("failed", "lost", "cancelled", "skipped"):
-                raise RuntimeError(f"the server did not start ({state}); see server.txt") from None
-            time.sleep(1)
+        if state in ("failed", "lost", "cancelled", "skipped"):
+            raise RuntimeError(f"the server did not start ({state}); see server.txt")
+        if state == "running" and began is None:
+            began = time.time()
+        time.sleep(1)
     raise RuntimeError("the server did not answer in 5 minutes")
 
 
