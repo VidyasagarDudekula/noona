@@ -146,7 +146,7 @@ def try_model(b):
 
 @step
 def check(b):
-    """The same training four times: right, and with three planted faults."""
+    """The same training five times: right, and with four planted faults."""
     rows = b.out / "rows.jsonl"
     rows.write_text("".join(json.dumps(dict(messages=[
         dict(role="user", content=f"What is {i} plus {i * 3 % 17}?"),
@@ -154,7 +154,7 @@ def check(b):
     job = b.out / "job.json"
     job.write_text(json.dumps(dict(model=b.small, rows=str(rows), train_on="answers", max_length=256, trainable="all", lr=1e-5,
                                    schedule="linear", warmup=1, steps=4, accumulate=1, weight_decay=0.01)))
-    wanted = dict(none="", shifted="shifted", prompt="prompt", frozen="never move")
+    wanted = dict(none="", shifted="shifted", prompt="prompt", frozen="never move", wrong="wrong words")
     for fault, word in wanted.items():
         code, out, _ = b.gpuq("check", *b.gpu(9), job, "--python", b.torch, "--", PROGRAMS / "train.py", job, fault, log=f"check-{fault}.txt")
         good = (code == 0) if fault == "none" else (code == 3 and word in out)

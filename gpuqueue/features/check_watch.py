@@ -4,8 +4,14 @@ Four places are watched: the words that go in, the scores that come out, the gra
 optimizer. The gradient tells the truth whatever the loss code looks like. For cross entropy the gradient on the scores
 of a place is weight x (p - target), so its most negative entry is the word that is being trained there, and its size is
 the weight.
+
+Two rules for everything in here that runs inside the script: a mistake of the watcher must never disturb the training
+(see Watch._guarded), and a full copy of scores or gradients is never made (see PIECE).
 """
 from collections import Counter
+import os
+import traceback
+import weakref
 
 import torch
 from torch.nn.modules.module import register_module_forward_hook, register_module_forward_pre_hook
@@ -16,6 +22,12 @@ MIN_VOCABULARY = 1000  # a smaller embedding is taken for something else than wo
 KNOWN_WORD = 0.98      # a word the model is so sure of has hardly any gradient: its weight cannot be measured
 CERTAIN_WORD = 0.9999  # here 1 - p is mostly rounding, so the weight is not even worked out
 SAME_DIRECTION = 0.95  # cosine from which a gradient on the hidden state counts as pointing to one word
+PIECE = 2 ** 24        # numbers worked on at once: 64 MiB in float32, some hundred MB with all that is made of them
+
+# Where the gradient of a Forward was read, the best first.
+RETURNED = "scores the model returned"
+LAYER = "scores of the score layer"
+HIDDEN = "last hidden state"
 
 
 class Forward:
@@ -25,10 +37,17 @@ class Forward:
         self.ids = ids
         self.mask = None    # the attention mask, if it is the simple kind: one entry per word
         self.hidden = None  # the last hidden state, only kept until the optimizer steps
+        self.source = None  # where the tables were read: RETURNED, LAYER or HIDDEN; None before the backward pass
+        self.places = None  # which places the score layer worked on, if not on all
+        self.scores = lambda: None  # the scores last seen, as long as somebody else keeps them
         self.want = self.weight = self.prob = None
 
     def trained(self):
         return self.want >= 0
+
+    def clear(self):
+        """The trained places where the word is known for sure. Only the hidden state can leave a doubt."""
+        return self.trained() & ~torch.isnan(self.weight) if self.source == HIDDEN else self.trained()
 
     def measured(self):
         """The trained places whose weight can be relied on."""
@@ -48,16 +67,33 @@ class Watch:
         self.start = {}
         self.optimized = set()     # id() of every weight that an optimizer holds
         self.used = set()          # id() of every module that was called
+        self.fault = None          # the watcher's own mistake, in words: from then on it only looks on
         self._current = []         # the Forwards since the last optimizer step
+        self._backward_began = False  # since the last optimizer step
         self._vocabulary = None
-        self._hooks = [register_module_forward_pre_hook(self._before_module),
-                       register_module_forward_hook(self._after_module, with_kwargs=True),
-                       register_optimizer_step_pre_hook(self._before_step),
-                       register_optimizer_step_post_hook(self._after_step)]
+        self._hooks = [register_module_forward_pre_hook(self._guarded(self._before_module)),
+                       register_module_forward_hook(self._guarded(self._after_module), with_kwargs=True),
+                       register_optimizer_step_pre_hook(self._guarded(self._before_step)),
+                       register_optimizer_step_post_hook(self._guarded(self._after_step))]
 
     def close(self):
         for hook in self._hooks:
             hook.remove()
+
+    def _guarded(self, hook):
+        """The hook as the script gets to see it: it never raises and never changes anything. After a fault nothing is
+        watched any more; what was seen is let go, because it is not complete."""
+        def safe(*args, **kwargs):
+            if self.fault:
+                return
+            try:
+                hook(*args, **kwargs)
+            except Exception as exc:
+                place = traceback.extract_tb(exc.__traceback__)[-1]
+                words = (str(exc).splitlines() or [""])[0]
+                self.fault = f"{type(exc).__name__}: {words} ({os.path.basename(place.filename)}, line {place.lineno})"
+                self.steps, self._current = [], []
+        return safe
 
     def _before_module(self, module, args):
         if not torch.is_grad_enabled():
@@ -67,32 +103,45 @@ class Watch:
             self.model = module
             # On the CPU, so that a check needs no more GPU memory than the script itself.
             self.start = {name: p.detach().to("cpu", copy=True) for name, p in module.named_parameters()}
-        if self.model is None:
-            return
-        if self._reads_words(module, args):
-            if not self._current and self.steps and self._has_gradients():
-                self.kept_gradients += 1
-            self._current.append(Forward(args[0].detach().to("cpu", copy=True)))
-            self._vocabulary = module.num_embeddings
-        if isinstance(module, torch.nn.Dropout) and module.training and module.p > 0:
+        if self.model is not None and isinstance(module, torch.nn.Dropout) and module.training and module.p > 0:
             self.dropout = max(self.dropout, module.p)
 
-    @staticmethod
-    def _reads_words(module, args):
-        return (isinstance(module, torch.nn.Embedding) and args and args[0].dim() == 2
-                and module.num_embeddings > MIN_VOCABULARY)
-
-    def _has_gradients(self):
-        return any(p.grad is not None and bool(p.grad.abs().max() > 0) for p in self.model.parameters())
-
     def _after_module(self, module, args, kwargs, output):
-        if not torch.is_grad_enabled() or not self._current:
+        if not torch.is_grad_enabled() or self.model is None:
+            return
+        layer_input = args[0] if args else kwargs.get("input")
+        if isinstance(module, torch.nn.Embedding) and module.num_embeddings > MIN_VOCABULARY and layer_input.dim() == 2:
+            self._current.append(Forward(layer_input.detach().to("cpu", copy=True)))
+            self._vocabulary = module.num_embeddings
+        if not self._current:
             return
         forward = self._current[-1]
         if hasattr(module, "embed_tokens"):
             self._watch_hidden_state(module, kwargs, output, forward)
         if isinstance(module, torch.nn.Linear) and module.out_features == self._vocabulary and output.requires_grad:
-            self._watch_scores(args[0], output, forward)
+            self._watch_scores(layer_input, output, forward)
+        returned = getattr(output, "logits", None)
+        if (torch.is_tensor(returned) and returned.requires_grad and returned.dim() > 1
+                and returned.shape[-1] == self._vocabulary):
+            self._watch_returned_scores(returned, forward)
+
+    def _on_gradient(self, tensor, read):
+        """Calls read(gradient) when the backward pass reaches this tensor."""
+        def reached(gradient):
+            self._backward_begins()
+            read(gradient)
+        tensor.register_hook(self._guarded(reached))
+
+    def _backward_begins(self):
+        """The first gradient since the last step is on its way. It has not got into the layers yet: what they hold now
+        is left over from the step before. (The score layer, whose weights can be the word vectors, comes earlier.)"""
+        if self._backward_began:
+            return
+        self._backward_began = True
+        inside = [p for name, p in self.model.named_parameters()
+                  if "embed_tokens" not in name and "lm_head" not in name]
+        if self.steps and any(p.grad is not None and bool(p.grad.any()) for p in inside):
+            self.kept_gradients += 1
 
     def _watch_hidden_state(self, module, kwargs, output, forward):
         hidden = output[0] if isinstance(output, tuple) else getattr(output, "last_hidden_state", None)
@@ -102,11 +151,11 @@ class Watch:
         mask = kwargs.get("attention_mask")  # some models hand over one mask per kind of layer, in a dict
         forward.mask = mask.detach().cpu() if torch.is_tensor(mask) and mask.dim() == 2 else None
 
-        def on_gradient(gradient):
+        def read(gradient):
             if forward.want is None:  # no scores were seen: the trainer has a loss that contains the score layer
                 self._read_hidden_gradient(gradient, forward, module)
         if hidden.requires_grad:
-            hidden.register_hook(on_gradient)
+            self._on_gradient(hidden, read)
 
     def _watch_scores(self, layer_input, scores, forward):
         shape = forward.ids.shape
@@ -115,26 +164,52 @@ class Watch:
             return
         places = None if every_place else find_places(layer_input.detach(), forward.hidden)
         forward.want, forward.weight, forward.prob = empty_tables(shape)
+        forward.places, forward.scores = places, weakref.ref(scores)
         scores_seen = scores.detach()
-        scores.register_hook(lambda gradient: read_score_gradient(gradient, scores_seen, places, forward))
+
+        def read(gradient):
+            if forward.source != RETURNED:
+                read_score_gradient(gradient, scores_seen, places, forward)
+                forward.source = LAYER
+        self._on_gradient(scores, read)
+
+    def _watch_returned_scores(self, scores, forward):
+        """Some models still cap or scale the scores after the score layer. The loss is made of the scores they return,
+        so if a gradient reaches those, it counts, and the one that reaches the score layer afterwards does not."""
+        if scores is forward.scores():
+            return  # nothing happened to them, or an outer model hands on what an inner one returned
+        shape = forward.ids.shape
+        every_place = scores.dim() == 3 and scores.shape[1] == shape[1]
+        if not every_place and (forward.places is None or len(forward.places) != scores.shape[:-1].numel()):
+            return
+        places = None if every_place else forward.places
+        forward.scores = weakref.ref(scores)
+        scores_seen = scores.detach()
+
+        def read(gradient):
+            if forward.source != RETURNED:
+                forward.want, forward.weight, forward.prob = empty_tables(shape)
+                read_score_gradient(gradient, scores_seen, places, forward)
+                forward.source = RETURNED
+        self._on_gradient(scores, read)
 
     @torch.no_grad()
     def _read_hidden_gradient(self, gradient, forward, base):
         """Some trainers never show the scores. The gradient on the last hidden state is weight x (mean word vector -
         vector of the trained word), so the trained word is the one whose vector points exactly that way."""
         score_layer = next((m.lm_head for m in self.model.modules() if hasattr(m, "lm_head")), base.embed_tokens)
-        vectors = score_layer.weight.detach().float()
-        vector_sizes = (vectors ** 2).sum(1)
+        vectors = WordVectors(score_layer.weight.detach())
         gradient = gradient.float().reshape(-1, gradient.shape[-1])
         hidden = forward.hidden.float().reshape(gradient.shape)
         want, weight, prob = empty_tables((len(gradient),))
-        for part in gradient.norm(dim=1).nonzero()[:, 0].split(256):
+        for part in gradient.norm(dim=1).nonzero()[:, 0].split(max(1, min(256, PIECE // len(vectors)))):
             g = gradient[part]
             size = g.norm(dim=1)
-            p = torch.softmax(hidden[part] @ vectors.T, -1)
-            mean = p @ vectors
-            distance = (vector_sizes[None] - 2 * mean @ vectors.T + (mean ** 2).sum(1)[:, None]).clamp(min=1e-12) ** .5
-            cosine = ((g * mean).sum(1)[:, None] - g @ vectors.T) / distance / size[:, None]
+            p = torch.softmax(vectors.scores(hidden[part]), -1)
+            mean = vectors.mean(p)
+            distance = (vectors.sizes[None] - 2 * vectors.scores(mean) + (mean ** 2).sum(1)[:, None])
+            distance = distance.clamp(min=1e-12) ** .5
+            cosine = ((g * mean).sum(1)[:, None] - vectors.scores(g)) / distance / size[:, None]
             best, word = cosine.max(1)
             word_weight = size / distance.gather(1, word[:, None])[:, 0]
             word_weight[best < SAME_DIRECTION] = float("nan")
@@ -144,21 +219,45 @@ class Watch:
             prob[part] = p.gather(1, word[:, None])[:, 0].cpu()
         shape = forward.ids.shape
         forward.want, forward.weight, forward.prob = want.reshape(shape), weight.reshape(shape), prob.reshape(shape)
+        forward.source = HIDDEN
 
     def _before_step(self, optimizer, args, kwargs):
-        groups = optimizer.param_groups
+        groups = [group for group in optimizer.param_groups if len(group["params"]) > 0]
         weights = [p for group in groups for p in group["params"]]
         self.optimized |= {id(p) for p in weights}
-        self.rates.append([float(group["lr"]) for group in groups])
+        self.rates.append([float(group["lr"]) for group in optimizer.param_groups])
         self.weight_decays |= {group.get("weight_decay", 0) for group in groups}
-        self.gradient_sizes.append(sum(float(p.grad.float().norm()) ** 2 for p in weights if p.grad is not None) ** .5)
+        self.gradient_sizes.append(sum(squared_size(p.grad) for p in weights if p.grad is not None) ** .5)
 
     def _after_step(self, optimizer, args, kwargs):
         seen = [forward for forward in self._current if forward.want is not None]
         for forward in seen:
             forward.hidden = None
         self.steps.append(seen)
-        self._current = []
+        self._current, self._backward_began = [], False
+
+
+class WordVectors:
+    """The vectors of the score layer in full precision, a piece at a time: all at once can be gigabytes."""
+    def __init__(self, vectors):
+        self._pieces = vectors.split(max(1, PIECE // vectors.shape[1]))
+        self.sizes = torch.cat([(piece.float() ** 2).sum(1) for piece in self._pieces])
+
+    def __len__(self):
+        return len(self.sizes)
+
+    def scores(self, states):
+        """How well every word fits each of these states."""
+        return torch.cat([states @ piece.float().T for piece in self._pieces], 1)
+
+    def mean(self, shares):
+        """The mixture of all vectors with these shares."""
+        parts = shares.split([len(piece) for piece in self._pieces], 1)
+        return sum(part @ piece.float() for part, piece in zip(parts, self._pieces))
+
+
+def squared_size(gradient):
+    return sum(float(piece.float().norm()) ** 2 for piece in gradient.reshape(-1).split(PIECE))
 
 
 def empty_tables(shape):
@@ -167,20 +266,23 @@ def empty_tables(shape):
     return want, *(torch.zeros(shape, dtype=torch.float32, device="cpu") for _ in range(2))
 
 
+@torch.no_grad()
 def read_score_gradient(gradient, scores, places, forward):
     """Fills the tables of a Forward. places: where in the batch the rows of scores belong; None: they are all there."""
-    gradient = gradient.float().reshape(-1, gradient.shape[-1])
-    scores = scores.float().reshape(-1, scores.shape[-1])
-    lowest, word = gradient.min(-1)
-    prob = torch.softmax(scores, -1).gather(1, word[:, None])[:, 0]
-    trained = lowest < 0
-    weight = torch.where(trained, -lowest / (1 - prob).clamp(min=1e-6), torch.zeros_like(lowest))
-    weight[trained & (prob > CERTAIN_WORD)] = float("nan")
-    want = torch.where(trained, word, torch.full_like(word, -1))
+    words = gradient.shape[-1]
+    gradient, scores = gradient.reshape(-1, words), scores.reshape(-1, words)
     if places is None:
-        places = torch.arange(want.numel(), device="cpu")
-    for table, values in ((forward.want, want), (forward.weight, weight), (forward.prob, prob)):
-        table.reshape(-1)[places] = values.to(table.dtype).cpu()
+        places = torch.arange(len(gradient), device="cpu")
+    rows = max(1, PIECE // words)
+    for some, g, s in zip(places.split(rows), gradient.split(rows), scores.split(rows)):
+        lowest, word = g.float().min(-1)
+        prob = torch.softmax(s.float(), -1).gather(1, word[:, None])[:, 0]
+        trained = lowest < 0
+        weight = torch.where(trained, -lowest / (1 - prob).clamp(min=1e-6), torch.zeros_like(lowest))
+        weight[trained & (prob > CERTAIN_WORD)] = float("nan")
+        want = torch.where(trained, word, torch.full_like(word, -1))
+        for table, values in ((forward.want, want), (forward.weight, weight), (forward.prob, prob)):
+            table.reshape(-1)[some] = values.to(table.dtype).cpu()
 
 
 def find_places(some, hidden):
@@ -197,12 +299,15 @@ def find_places(some, hidden):
 
 def step_weight(step):
     """What the weights of all trained words of one optimizer step add up to. A right mean loss gives 1.
-    Words without a measurable weight are taken to count like the others of their micro batch."""
+    Words without a measurable weight are taken to count like the others of their micro batch. None: a micro batch has
+    not a single word that can be measured."""
     total = 0.0
     for forward in step:
-        measured = forward.measured()
+        measured, trained = forward.measured(), int(forward.trained().sum())
         if measured.any():
-            total += float(forward.weight[measured].mean()) * int(forward.trained().sum())
+            total += float(forward.weight[measured].mean()) * trained
+        elif trained:
+            return None
     return total
 
 
@@ -309,12 +414,43 @@ def released_model(name):
         return AutoModelForCausalLM.from_pretrained(name, torch_dtype=torch.float32).eval()
 
 
-def gap_to_released_model(step, name, row_start):
+@torch.no_grad()
+def misleading_sources(model, ids):
+    """The places where the gradient tells the wrong weight with this model, because the scores are still changed behind
+    them (a cap, a scale): a set of LAYER and HIDDEN. Found by letting the released model score a few words."""
+    seen = {}
+
+    def look(module, args, kwargs, output):
+        if isinstance(module, torch.nn.Linear) and "hidden" in seen:
+            seen["layer"], seen["scores"] = module, output  # the last one is the score layer
+        elif hasattr(module, "embed_tokens"):
+            seen["hidden"] = output[0] if isinstance(output, tuple) else getattr(output, "last_hidden_state", None)
+
+    hook = register_module_forward_hook(look, with_kwargs=True)
+    try:
+        returned = model(input_ids=torch.tensor([ids], device=model.device)).logits.float()
+    finally:
+        hook.remove()
+
+    def same(scores):
+        return scores.shape == returned.shape and torch.allclose(scores.float(), returned, rtol=1e-3, atol=1e-3)
+
+    if "layer" not in seen or seen["scores"].shape != returned.shape:
+        return set()
+    wrong = set() if same(seen["scores"]) else {LAYER}
+    if seen["hidden"] is not None and not same(seen["hidden"].float() @ seen["layer"].weight.float().T):
+        wrong.add(HIDDEN)
+    return wrong
+
+
+@torch.no_grad()
+def gap_to_released_model(step, model, row_start):
     """The first step once more through the released model, each sequence alone: how far apart are the probabilities of
-    the trained words, on average? row_start: the tokens every row begins with, if rows share a sequence; else None."""
-    model = released_model(name)
+    the trained words, on average? None if there is no word to compare. row_start: the tokens every row begins with, if
+    rows share a sequence; else None."""
     gaps = []
     for forward in step:
+        clear = forward.clear().tolist()
         for b, ids in enumerate(forward.ids.tolist()):
             mask = [1] * len(ids) if forward.mask is None else forward.mask[b].tolist()
             real = [t for t in range(len(ids)) if mask[t]]
@@ -323,10 +459,9 @@ def gap_to_released_model(step, name, row_start):
                 cuts += [k for k in range(1, len(real)) if [ids[t] for t in real[k:k + len(row_start)]] == row_start]
             for begin, end in zip(cuts, cuts[1:] + [len(real)]):
                 places = real[begin:end]
-                words = torch.tensor([[ids[t] for t in places]], device=model.device)
-                with torch.no_grad():
-                    scores = model(input_ids=words).logits[0].float()
-                prob = torch.softmax(scores, -1)
-                gaps += [abs(float(prob[k, forward.want[b, t]]) - float(forward.prob[b, t]))
-                         for k, t in enumerate(places) if forward.want[b, t] >= 0]
-    return sum(gaps) / max(1, len(gaps))
+                scores = model(input_ids=torch.tensor([[ids[t] for t in places]], device=model.device)).logits[0]
+                for k, t in enumerate(places):
+                    if clear[b][t]:
+                        prob = torch.softmax(scores[k].float(), -1)[forward.want[b, t]]
+                        gaps.append(abs(float(prob) - float(forward.prob[b, t])))
+    return sum(gaps) / len(gaps) if gaps else None

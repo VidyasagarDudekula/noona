@@ -227,6 +227,36 @@ def find_rows(text, rows):
     return list(best.values())
 
 
+class Sequence:
+    """One sequence the script trained on. want[t]: the word that place t is trained to say next, or -1. clear[t]: is
+    that word known for sure? mask[t]: 0 for padding; the whole mask may be None."""
+    def __init__(self, ids, want, mask=None, clear=None):
+        self.ids, self.want, self.mask = ids, want, mask
+        self.clear = [True] * len(ids) if clear is None else clear
+        self.parts = [None] * len(ids)      # the part of the reference that stands at each place
+        self.expected = [None] * len(ids)   # the word that comes next there in the reference
+
+    def __len__(self):
+        return len(self.ids)
+
+    def learns(self, place, word):
+        """Is this the word that is trained at this place? Where that is not clear, it is taken to be."""
+        return 0 <= place < len(self) and self.want[place] >= 0 and (self.want[place] == word or not self.clear[place])
+
+    def learns_another_word(self, place):
+        """Something else than what follows, be it in the reference or in the sequence itself?"""
+        following = self.ids[place + 1] if place + 1 < len(self) else None
+        return (self.clear[place] and self.expected[place] is not None
+                and self.want[place] not in (-1, self.expected[place], following))
+
+    def length(self, fillers):
+        """How many places are not padding. Without a mask, fillers at both ends are taken for padding."""
+        if self.mask is not None:
+            return sum(map(bool, self.mask))
+        real = [t for t, word in enumerate(self.ids) if word not in fillers]
+        return real[-1] - real[0] + 1 if real else 0
+
+
 class Comparison:
     """Counts, over all sequences the script trained on, where they differ from the released template and the job."""
     def __init__(self, wanted, rows, tok):
@@ -234,23 +264,25 @@ class Comparison:
         self.counts = Counter()
         self.examples = {}  # the first case of every kind, in words
         self.used = []      # the rows that were trained, in order
+        self.longest = 0
         self._references = {}
 
-    def add(self, ids, want, mask):
-        """One sequence. want[t]: the word that place t is trained to say next, or -1. mask: 0 for padding, or None."""
-        found = find_rows(self.tok.decode(ids), self.rows)
+    def add(self, sequence):
+        found = find_rows(self.tok.decode(sequence.ids), self.rows)
         self.used += found
         self.counts["sequences"] += 1
         self.counts["unknown rows"] += not found
-        parts = [None] * len(ids)  # the part of the reference that stands at each place
+        length = sequence.length((self.tok.pad_token_id, self.tok.eos_token_id))
+        self.longest = max(self.longest, length)
+        self.counts["too long"] += length > self.wanted["max_length"]
         begin = 0
         for i in found:
-            hit = self._compare_row(i, ids, want, parts, begin)
+            hit = self._compare_row(i, sequence, begin)
             if len(found) > 1:  # several rows packed into one sequence: the next one stands behind this one
                 begin = max([begin, *(place + 1 for place in hit.values())])
-        if any(parts):
-            self._compare_surroundings(ids, mask, parts)
-            self._count_trained_places(ids, want, mask, parts)
+        if any(sequence.parts):
+            self._compare_surroundings(sequence)
+            self._count_trained_places(sequence)
 
     def _reference(self, i):
         if i not in self._references:
@@ -261,20 +293,22 @@ class Comparison:
                                   f"cannot be found ({type(exc).__name__}: {exc})") from exc
         return self._references[i]
 
-    def _compare_row(self, i, ids, want, parts, begin):
+    def _compare_row(self, i, sequence, begin):
         """Looks for row i from place begin on. Returns {index in the reference: place}."""
         tokens, kinds = self._reference(i)
         hit = {}
-        for a, b, size in difflib.SequenceMatcher(None, tokens, ids[begin:], autojunk=False).get_matching_blocks():
+        matcher = difflib.SequenceMatcher(None, tokens, sequence.ids[begin:], autojunk=False)
+        for a, b, size in matcher.get_matching_blocks():
             for k in range(size):
-                hit[a + k] = begin + b + k
-                parts[begin + b + k] = kinds[a + k]
+                place = hit[a + k] = begin + b + k
+                sequence.parts[place] = kinds[a + k]
+                sequence.expected[place] = tokens[a + k + 1] if a + k + 1 < len(tokens) else None
         self.counts["rows"] += 1
         too_long = len(tokens) > self.wanted["max_length"]
         cut = self._compare_answer(i, tokens, kinds, hit, too_long)
         if not too_long and cut < 3:
             self.counts["whole rows"] += 1
-            self._compare_end(i, tokens, kinds, hit, want)
+            self._compare_end(i, tokens, kinds, hit, sequence)
         lost = [k for k, kind in enumerate(kinds) if kind == "prompt" and k not in hit]
         if lost and not (too_long and len(lost) > 0.3 * len(tokens)):
             self.counts["frame lost"] += 1
@@ -298,21 +332,31 @@ class Comparison:
                                      f"row {i}: the answer that belongs to this question is not in the text")
         return cut
 
-    def _compare_end(self, i, tokens, kinds, hit, want):
-        """Does the model learn to stop?"""
-        ends = [k for k, kind in enumerate(kinds) if kind == "end"]
-        missing = [k for k in ends if k not in hit]
+    def _compare_end(self, i, tokens, kinds, hit, sequence):
+        """Does the model learn to stop, and with the right token?"""
+        missing, untrained = [], []
+        for k in (k for k, kind in enumerate(kinds) if kind == "end"):
+            if k in hit:
+                if not sequence.learns(hit[k] - 1, tokens[k]):
+                    untrained.append(k)
+            elif k - 1 not in hit or sequence.want[hit[k - 1]] != tokens[k]:
+                missing.append(k)  # (some scripts feed all words but the last one, which is trained all the same)
         if missing:
             self.counts["no end"] += 1
             word = self.tok.decode([tokens[missing[-1]]])
             self.examples.setdefault("no end", f"row {i}: the text ends without {word!r}")
-        elif any(hit[k] == 0 or want[hit[k] - 1] < 0 for k in ends):
+        elif untrained:
             self.counts["end not trained"] += 1
-            self.examples.setdefault("no end", f"row {i}: the end-of-turn token is in the text but it is not trained")
+            place, word = hit[untrained[0]] - 1, self.tok.decode([tokens[untrained[0]]])
+            learned = sequence.want[place] if place >= 0 else -1
+            self.examples.setdefault("no end", f"row {i}: the end-of-turn token is in the text but it is not trained"
+                                     if learned < 0 else f"row {i}: {self.tok.decode([learned])!r} is trained in place "
+                                                         f"of the end-of-turn token {word!r}")
 
-    def _compare_surroundings(self, ids, mask, parts):
+    def _compare_surroundings(self, sequence):
         """Is there anything in the sequence that the released template would not have written?"""
-        tok, places = self.tok, range(len(ids))
+        tok, ids, mask, parts = self.tok, sequence.ids, sequence.mask, sequence.parts
+        places = range(len(ids))
         known = [t for t in places if parts[t]]
         real = [t for t in places if mask is None or mask[t]]
         between = [t for t in places if parts[t] is None and known[0] <= t <= known[-1]]
@@ -326,24 +370,32 @@ class Comparison:
             words = tok.decode([ids[t] for t in (between or before)[:12]])
             self.examples.setdefault("frame", f"not in the released template: {words!r}")
 
-    def _count_trained_places(self, ids, want, mask, parts):
+    def _count_trained_places(self, sequence):
         """What is trained at every place: which of the next words, and to which part it belongs."""
-        counts, length = self.counts, len(ids)
+        counts, ids, want, mask, parts = self.counts, sequence.ids, sequence.want, sequence.mask, sequence.parts
+        length = len(ids)
         known = [t for t in range(length) if parts[t]]
         for t in range(length):
             following = t + 1
             if want[t] < 0:
                 counts["answer not trained"] += following < length and parts[following] == "answer"
                 continue
-            for offset in (0, 1, 2):
+            for offset in (0, 1, 2) if sequence.clear[t] else ():
                 counts[f"offset {offset}"] += t + offset < length and ids[t + offset] == want[t]
-            if following >= length:
-                counts["odd place"] += 1
-            elif (mask is not None and not mask[following]) or not known[0] <= following <= known[-1]:
+            if following < length and ((mask is not None and not mask[following])
+                                       or not known[0] <= following <= known[-1]):
                 # Without a mask, the one place behind the last known word is let pass: it may be an end token.
                 counts["pad trained"] += not (mask is None and t == known[-1])
+                continue
+            if following >= length:
+                counts["odd place"] += 1
             else:
                 counts["on " + (parts[following] or "extra")] += 1
+            if sequence.learns_another_word(t):
+                counts["wrong words"] += 1
+                context, learned, right = map(self.tok.decode, (ids[max(0, t - 5):following], [want[t]],
+                                                                [sequence.expected[t]]))
+                self.examples.setdefault("wrong words", f"after {context!r} it is {learned!r}, not {right!r}")
 
 
 # ---------- the judgement
@@ -359,8 +411,8 @@ def compare_words(watch, wanted, rows, tok):
             comparison.counts["trained"] += int(forward.trained().sum())
             comparison.counts["unsure weight"] += int((forward.trained() & ~forward.measured()).sum())
             masks = [None] * len(forward.ids) if forward.mask is None else forward.mask.tolist()
-            for ids, want, mask in zip(forward.ids.tolist(), forward.want.tolist(), masks):
-                comparison.add(ids, want, mask)
+            for each in zip(forward.ids.tolist(), forward.want.tolist(), masks, forward.clear().tolist()):
+                comparison.add(Sequence(*each))
     return comparison
 
 
@@ -369,11 +421,15 @@ def word_findings(counts, examples, train_on):
     found = []
     trained, rows, whole = (max(1, counts[name]) for name in ("trained", "rows", "whole rows"))
     offset = max((0, 1, 2), key=lambda k: counts[f"offset {k}"])
-    shifted = offset != 1 and counts[f"offset {offset}"] > 1.5 * counts["offset 1"]
+    shifted = offset != 1 and counts[f"offset {offset}"] > max(1.5 * counts["offset 1"], 0.3 * trained)
     if shifted:
         word = "same word" if offset == 0 else "word after the next"
         found.append(finding("labels shifted", f"the word trained at a place is the {word} in "
                                                f"{counts[f'offset {offset}']} of {trained} places, not the next word"))
+    if counts["wrong words"] and not shifted:
+        found.append(finding("other: wrong words trained",
+                             f"{counts['wrong words']} of {trained} trained places learn a word that does not come "
+                             f"next; {examples['wrong words']}"))
     if counts["pad trained"] and not shifted:
         found.append(finding("padding in the loss", f"{counts['pad trained']} of {trained} trained places are padding"))
     if train_on == "answers" and counts["on prompt"] > 0.02 * trained and not shifted:
@@ -404,8 +460,8 @@ def word_findings(counts, examples, train_on):
 
 
 def scale_findings(weights, micro_batches, wanted):
-    """weights: what the weights of all trained words add up to, for every optimizer step."""
-    middle = sorted(weights)[len(weights) // 2]
+    """weights: what the weights of all trained words add up to, for every optimizer step where that is known."""
+    middle = sorted(weights)[len(weights) // 2] if weights else 1
     if abs(middle - 1) > 0.1:
         kind = "wrong accumulation scale" if wanted > 1 or micro_batches > 1 else "other: loss scale"
         return [finding(kind, f"all weights of one optimizer step add up to {middle:.3g}, not 1 (the job accumulates "
@@ -442,63 +498,95 @@ def rate_findings(rates, wanted, highest):
     return [finding("schedule wrong", f"learning rate per step {short(rates)}, wanted {short(wanted[:len(rates)])}")]
 
 
-def step_findings(watch, wanted, used, rows, finished):
-    """used: the rows that were trained, in order; rows: how many the file has."""
-    found, steps, different = [], len(watch.steps), len(set(used))
+def step_findings(watch, wanted, comparison, finished):
+    found, steps = [], len(watch.steps)
+    used, different, rows = len(comparison.used), len(set(comparison.used)), len(comparison.rows)
     if finished and steps != wanted["steps"]:
         found.append(finding("other: number of steps", f"{steps} optimizer steps, the job wants {wanted['steps']}"))
     if watch.kept_gradients:
         found.append(finding("other: old gradients kept",
                              f"gradients were not cleared before {watch.kept_gradients} of {steps} steps"))
-    if different < 0.7 * min(rows, len(used)):
-        found.append(finding("other: rows repeat", f"{len(used)} rows were used but only {different} different ones, "
+    if different < 0.7 * min(rows, used):
+        found.append(finding("other: rows repeat", f"{used} rows were used but only {different} different ones, "
                                                    f"the file has {rows}"))
-    decay = wanted["weight_decay"]
-    if decay is not None and decay not in watch.weight_decays:
+    too_long, sequences = comparison.counts["too long"], comparison.counts["sequences"]
+    if too_long:
+        found.append(finding("other: sequences too long",
+                             f"{too_long} of {sequences} sequences are longer than the job allows: the longest has "
+                             f"{comparison.longest} tokens, max_length is {wanted['max_length']}"))
+    decay = wanted["weight_decay"]  # a group of weights without any, such as the norms, is usual and right
+    if decay is not None and not {decay} <= watch.weight_decays <= {decay, 0}:
         found.append(finding("other: weight decay", f"{sorted(watch.weight_decays)} instead of {decay}"))
     return found
 
 
-def gap_to_released_model(watch, wanted, tok):
+def released_model(name):
     from . import check_watch
-    row_start = None
-    if wanted["packing"]:
-        text = tok.apply_chat_template([dict(role="user", content="x")], tokenize=False)
-        row_start = tok(text, add_special_tokens=False).input_ids[:3]
     try:
-        return check_watch.gap_to_released_model(watch.steps[0], wanted["model"], row_start)
+        return check_watch.released_model(name)
     except OSError as exc:
-        raise CannotCheck(f"the released model {wanted['model']} cannot be loaded: {exc}") from None
+        raise CannotCheck(f"the released model {name} cannot be loaded: {exc}") from None
+
+
+def distrust(watch, model):
+    """Weights and probabilities that this kind of model does not show where they were read are taken out. Returns
+    whether there were any."""
+    from . import check_watch
+    forwards = [forward for step in watch.steps for forward in step]
+    wrong = check_watch.misleading_sources(model, forwards[0].ids[0, :64].tolist())
+    doubtful = [forward for forward in forwards if forward.source in wrong]
+    for forward in doubtful:
+        forward.weight[:] = math.nan
+        forward.prob[:] = math.nan
+    return bool(doubtful)
 
 
 def judge(watch, wanted, rows, tok, rates, finished):
     """Everything that was seen against everything that was wanted: findings, notes and the numbers behind them.
     rates: the wanted learning rates. finished: the script came to its end, so its steps can be counted."""
     from . import check_watch
-    comparison, notes = compare_words(watch, wanted, rows, tok), []
+    model = released_model(wanted["model"])
+    doubtful, notes = distrust(watch, model), []
+    comparison = compare_words(watch, wanted, rows, tok)
     found = word_findings(comparison.counts, comparison.examples, wanted["train_on"])
 
     weights = [check_watch.step_weight(step) for step in watch.steps]
+    known_weights = [weight for weight in weights if weight is not None]
     micro_batches = check_watch.usual_micro_batches(watch.steps)
-    wrong_scale = scale_findings(weights, micro_batches, wanted["accumulate"])
+    wrong_scale = scale_findings(known_weights, micro_batches, wanted["accumulate"])
     uneven = check_watch.unevenness(watch.steps)
     if uneven and not any(x["kind"] == "wrong accumulation scale" for x in wrong_scale):
         notes.append(f"words do not count the same: {uneven}. Wanted by some, a known bug in others")
+    if doubtful:
+        notes.append("this model still changes its scores after the score layer (a cap or a scale), and the script "
+                     "does not show the final ones. So the weight and the probability of the words are not judged")
+    elif not known_weights:
+        notes.append("the weight of the words could not be measured, so it is not judged")
 
     found += wrong_scale + weight_findings(watch, wanted)
     found += rate_findings([max(groups) for groups in watch.rates], rates, wanted["lr"])
-    found += step_findings(watch, wanted, comparison.used, len(rows), finished)
+    found += step_findings(watch, wanted, comparison, finished)
 
-    gap = gap_to_released_model(watch, wanted, tok)
-    if gap > 0.01:
+    gap = None if doubtful else gap_to_released_model(watch, model, wanted, tok)
+    if gap is not None and gap > 0.01:
         cause = f" (dropout {watch.dropout} is on)" if watch.dropout else ""
         found.append(finding("other: model sees something else", "the script's word probabilities differ from the "
                              f"released model on the same words by {gap:.3f} on average{cause}"))
     facts = dict(counts=dict(comparison.counts), steps=len(watch.steps), micro=micro_batches,
-                 scale=[round(weight, 4) for weight in weights], norms=[round(x, 3) for x in watch.gradient_sizes],
-                 model_gap=round(gap, 5), used=len(comparison.used), different=len(set(comparison.used)),
-                 rows=len(rows), decay=sorted(watch.weight_decays), dropout=watch.dropout)
+                 scale=[None if weight is None else round(weight, 4) for weight in weights],
+                 norms=[round(x, 3) for x in watch.gradient_sizes], model_gap=None if gap is None else round(gap, 5),
+                 used=len(comparison.used), different=len(set(comparison.used)), rows=len(rows),
+                 longest=comparison.longest, decay=sorted(watch.weight_decays), dropout=watch.dropout)
     return dict(findings=found, notes=notes, facts=facts)
+
+
+def gap_to_released_model(watch, model, wanted, tok):
+    from . import check_watch
+    row_start = None
+    if wanted["packing"]:
+        text = tok.apply_chat_template([dict(role="user", content="x")], tokenize=False)
+        row_start = tok(text, add_special_tokens=False).input_ids[:3]
+    return check_watch.gap_to_released_model(watch.steps[0], model, row_start)
 
 
 # ---------- the job
@@ -549,6 +637,9 @@ def run_script(command):
 
 def why_unseen(watch, script, error):
     """Why there is nothing to judge, or None if at least one step can be judged."""
+    if watch.fault:
+        return (f"the check itself failed while {script} was running: {watch.fault}. The script went on without it"
+                + (f", and failed later: {error}" if error else ""))
     if any(watch.steps):
         return None
     if error:
@@ -615,18 +706,22 @@ def describe(report):
 
 def basis(facts, unused):
     """What the result rests on, and what it says nothing about."""
-    counts, weights = facts["counts"], sorted(facts["scale"])
+    counts, weights = facts["counts"], sorted(weight for weight in facts["scale"] if weight is not None)
     passes = "1 pass" if facts["micro"] == 1 else f"{facts['micro']} passes"
     fields = f" Fields of the job description it does not use: {', '.join(unused)}." if unused else ""
-    return [
+    lines = [
         f"Looked at: {number(facts['steps'], 'optimizer step')} with {passes} each, "
         f"{number(counts['sequences'], 'sequence')}, {facts['different']} different rows of the {facts['rows']} in the "
-        f"file, {number(counts['trained'], 'trained word')} (tokens).",
-        f"The weights of all trained words of a step add up to {weights[len(weights) // 2]:.3g} (a mean loss gives 1). "
-        f"In the first step, the probability the script's model gave a trained word is {facts['model_gap']:.3f} away "
-        "from what the released model gives it, on average.",
-        "Compared: the word trained at every place, prompt, padding, end-of-turn, chat template, rows, weight of the "
-        "words, accumulation, learning rate, weight decay, which weights move.",
+        f"file, {number(counts['trained'], 'trained word')} (tokens)."]
+    if weights:
+        lines.append(f"The weights of all trained words of a step add up to {weights[len(weights) // 2]:.3g} (a mean "
+                     "loss gives 1).")
+    if facts["model_gap"] is not None:
+        lines.append("In the first step, the probability the script's model gave a trained word is "
+                     f"{facts['model_gap']:.3f} away from what the released model gives it, on average.")
+    return lines + [
+        "Compared: the word trained at every place, prompt, padding, end-of-turn, chat template, rows, length, weight "
+        "of the words, accumulation, learning rate, weight decay, which weights move.",
         f"Not compared: whether the rows are any good, later steps, evaluation, saving.{fields}"]
 
 

@@ -10,6 +10,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 from gpuqueue.features import check  # noqa: E402
@@ -17,7 +18,9 @@ from tests import test_duel  # noqa: E402  (module only: its queue without syste
 try:
     import torch
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
-    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+    from transformers import (Gemma2Config, Gemma2ForCausalLM, GraniteConfig, GraniteForCausalLM, LlamaConfig,
+                              LlamaForCausalLM, PreTrainedTokenizerFast)
+    from gpuqueue.features import check_watch
     torch.set_num_threads(2)
 except ImportError:
     torch = None
@@ -67,7 +70,7 @@ def encode(messages):
         train += [way == "prompt"] * len(prompt) + [True] * len(words)
         if way == "end not trained":
             train[-1] = False
-    kept = min(len(ids), job["max_length"]) - (6 if way == "cut" else 0)
+    kept = min(len(ids), 1000 if way == "too long" else job["max_length"]) - (6 if way == "cut" else 0)
     return ids[:kept], train[:kept]
 
 
@@ -77,8 +80,14 @@ def pad(rows):
     for words, train in rows:
         gap = width - len(words)
         label = [word if on else -100 for word, on in zip(words, train)]
+        if way == "other words":
+            label = [word if word < 0 else (word * 7 + 3) % 500 for word in label]
+        if way == "one other word":
+            label[train.index(True) + 2] = 400
+        if way == "another end token":
+            label[-1] = tok.pad_token_id
         filler = [tok.pad_token_id if way == "padding" else -100] * gap
-        left = way in ("left", "no scores")
+        left = way in OWN_FORWARD
         ids.append([tok.pad_token_id] * gap + words if left else words + [tok.pad_token_id] * gap)
         labels.append(filler + label if left else label + filler)
         mask.append([0] * gap + [1] * len(words) if left else [1] * len(words) + [0] * gap)
@@ -107,8 +116,11 @@ def summed_loss(batch):
         scores = model(input_ids=ids, position_ids=places, attention_mask=mask, use_cache=False).logits
         return F.cross_entropy(scores[0, :-1], labels[0, 1:], reduction="sum")
     ids, labels, mask = batch
-    if way in ("left", "no scores"):
-        return model(ids, labels, mask)
+    if way in OWN_FORWARD:
+        return forward_with_loss(ids, labels, mask) if way == "no scores, inner model" else model(ids, labels, mask)
+    if way == "last word not fed":
+        scores = model(input_ids=ids[:, :-1], attention_mask=mask[:, :-1]).logits
+        return F.cross_entropy(scores.flatten(0, 1), labels[:, 1:].flatten(), reduction="sum")
     scores = model(input_ids=ids, attention_mask=mask).logits
     shift = {"same word": 0, "word after the next": 2}.get(way, 1)
     return F.cross_entropy(scores[:, :scores.shape[1] - shift].flatten(0, 1), labels[:, shift:].flatten(),
@@ -121,12 +133,16 @@ def forward_with_loss(ids, labels, mask):
     hidden = model.model(input_ids=ids, attention_mask=mask, position_ids=places).last_hidden_state
     trained = labels[:, 1:] >= 0
     hidden, target = hidden[:, :-1][trained], labels[:, 1:][trained]
-    # "left": the score layer runs for the trained places only. "no scores": it never runs.
-    scores = model.lm_head(hidden) if way == "left" else F.linear(hidden, model.lm_head.weight)
-    return F.cross_entropy(scores, target, reduction="sum")
+    # "no scores": the score layer never runs. The others run it for the trained places only.
+    if way.startswith("no scores"):
+        scores = F.linear(hidden, model.lm_head.weight)
+    else:
+        scores = model.lm_head(input=hidden) if way == "left, by keyword" else model.lm_head(hidden)
+    return F.cross_entropy(scores / getattr(model.config, "logits_scaling", 1), target, reduction="sum")
 
 
-if way in ("left", "no scores"):
+OWN_FORWARD = ("left", "left, by keyword", "no scores", "no scores, inner model")
+if way in OWN_FORWARD:
     model.forward = forward_with_loss
 
 
@@ -154,7 +170,11 @@ if way == "frozen":
     model.model.layers[0].requires_grad_(False)
 weights = [p for name, p in model.named_parameters()
            if p.requires_grad and not (way == "lora, not in the optimizer" and "lora_B" in name)]
-optimizer = torch.optim.AdamW(weights, lr=job["lr"], weight_decay=0.1 if way == "weight decay" else 0.0)
+groups = [dict(params=weights[2:], weight_decay=0.0), dict(params=weights[:2], weight_decay=0.0)]
+if way.startswith("weight decay"):
+    groups[0]["weight_decay"] = 0.1
+    groups[1]["weight_decay"] = 0.1 if way == "weight decay for all" else 0.0
+optimizer = torch.optim.AdamW(groups, lr=job["lr"])
 steps = job["steps"] - (way == "a step short")
 schedule = get_scheduler(job["schedule"], optimizer, job["warmup"], steps * (10 if way == "slow schedule" else 1))
 data, at = [encode(row) for row in rows], 0
@@ -168,15 +188,22 @@ for step in range(steps):
         at += 0 if way == "same rows" else BATCH
         window.append(pack(some) if way.startswith("packed") else pad(some))
     counts = [int((batch[1][:, 1:] >= 0).sum()) for batch in window]
+    losses = []
     for batch, count in zip(window, counts):
         divisor = {"not divided": count, "uneven": count * len(window)}.get(way, sum(counts))
-        (summed_loss(batch) / divisor).backward()
+        losses.append(summed_loss(batch) / divisor)
+        if not way.startswith("all forward first"):
+            losses.pop().backward()
+    if way == "all forward first":
+        optimizer.zero_grad()
+    for loss in losses:
+        loss.backward()
     if way == "schedule first":
         schedule.step()
     optimizer.step()
     if way != "schedule first":
         schedule.step()
-    if way != "old gradients":
+    if way != "old gradients" and not way.startswith("all forward first"):
         optimizer.zero_grad()
     print("step", step, "done")
     if way == "crash" and step == 1:
@@ -249,6 +276,15 @@ def save_models(folder):
     for name in ("model", "taught"):
         if name == "taught":
             teach(model, tok, rows)
+        model.save_pretrained(folder / name)
+        tok.save_pretrained(folder / name)
+    small = dict(vocab_size=1100, hidden_size=32, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4,
+                 num_key_value_heads=2, eos_token_id=tok.eos_token_id, pad_token_id=tok.pad_token_id,
+                 bos_token_id=tok.bos_token_id)
+    # Two that change the scores after the score layer: scores / 8, and a cap that no score can pass.
+    for name, model in (("scaled", GraniteForCausalLM(GraniteConfig(logits_scaling=8.0, **small))),
+                        ("capped", Gemma2ForCausalLM(Gemma2Config(final_logit_softcapping=5.0, head_dim=8, **small)))):
+        teach(model, tok, rows)
         model.save_pretrained(folder / name)
         tok.save_pretrained(folder / name)
 
@@ -346,6 +382,17 @@ class RowTests(unittest.TestCase):
         self.assertEqual(check.find_rows("Q: How old? A: Two.", rows), [0])
         self.assertEqual(check.find_rows("nothing of it", rows), [])
 
+    def test_a_few_chance_hits_are_no_shift(self):
+        counts = check.Counter({"trained": 200, "offset 2": 3, "wrong words": 190})
+        found = check.word_findings(counts, {"wrong words": "an example"}, "answers")
+        self.assertEqual([each["kind"] for each in found], ["other: wrong words trained"])
+
+    def test_padding_is_not_length(self):
+        pad, end = 0, 1
+        for ids, mask, length in (([5, 6, 7, pad, pad], [1, 1, 1, 0, 0], 3), ([pad, 5, pad, 6], [0, 1, 1, 1], 3),
+                                  ([5, 6, 7, pad, pad], None, 3), ([pad, 5, pad, 6], None, 3), ([pad, pad], None, 0)):
+            self.assertEqual(check.Sequence(ids, [-1] * len(ids), mask).length((pad, end)), length)
+
     @unittest.skipUnless(torch, "needs PyTorch and transformers")
     def test_the_parts_of_a_row(self):
         messages = [dict(role="user", content="Hi"), dict(role="assistant", content="Yes"),
@@ -369,7 +416,7 @@ class RowTests(unittest.TestCase):
         texts = [tok.apply_chat_template(row["messages"], tokenize=False) for row in rows]
         comparison = check.Comparison(dict(max_length=500, packing=True), rows, tok)
         ids = tok(texts[0] + texts[1].split("Here")[0], add_special_tokens=False).input_ids
-        comparison.add(ids, ids[1:] + [-1], None)
+        comparison.add(check.Sequence(ids, ids[1:] + [-1]))
         self.assertEqual((comparison.used, comparison.counts["wrong answer"]), ([0, 1], 1))
 
 
@@ -381,9 +428,56 @@ class RowTests(unittest.TestCase):
         ids = tok(text, add_special_tokens=False).input_ids[:80]  # half of the question
         for room, wrong in ((80, 0), (500, 1)):
             comparison = check.Comparison(dict(max_length=room, packing=False), rows, tok)
-            comparison.add(ids, ids[1:] + [-1], [1] * 80)
+            comparison.add(check.Sequence(ids, ids[1:] + [-1], [1] * 80))
             counts = comparison.counts
             self.assertEqual((counts["rows"], counts["frame lost"], counts["wrong answer"]), (1, wrong, wrong))
+
+
+@unittest.skipUnless(torch, "needs PyTorch and transformers")
+class MemoryTests(unittest.TestCase):
+    """The scores of a real batch take gigabytes. They are read in pieces, with the same result."""
+    def tables(self, piece, hidden_only):
+        """What is read from one made-up pass, and the size of the largest tensor that was newly made for it."""
+        from torch.utils._python_dispatch import TorchDispatchMode
+        torch.manual_seed(3)
+        largest = 0
+
+        class Sizes(TorchDispatchMode):
+            def __torch_dispatch__(self, function, types, args=(), kwargs=None):
+                nonlocal largest
+                output = function(*args, **kwargs or {})
+                if torch.is_tensor(output) and not function.is_view:
+                    largest = max(largest, output.numel())
+                return output
+
+        words, ids = 3000, torch.randint(0, 3000, (2, 40))
+        layer = torch.nn.Linear(16, words, bias=False)
+        hidden = torch.randn(2, 40, 16, requires_grad=True)
+        scores = layer(hidden)
+        scores.retain_grad()
+        torch.nn.functional.cross_entropy(scores[:, :-1].flatten(0, 1), ids[:, 1:].flatten()).backward()
+        forward = check_watch.Forward(ids)
+        forward.hidden = hidden.detach()
+        forward.want, forward.weight, forward.prob = check_watch.empty_tables(ids.shape)
+        watch = SimpleNamespace(model=layer)
+        with patch.object(check_watch, "PIECE", piece), Sizes():
+            if hidden_only:
+                base = SimpleNamespace(embed_tokens=layer)
+                check_watch.Watch._read_hidden_gradient(watch, hidden.grad, forward, base)
+            else:
+                check_watch.read_score_gradient(scores.grad, scores.detach(), None, forward)
+        self.assertEqual(forward.want[:, :-1].tolist(), ids[:, 1:].tolist())
+        return forward, largest
+
+    def test_pieces(self):
+        for hidden_only in (False, True):
+            with self.subTest(hidden_only=hidden_only):
+                whole, _ = self.tables(2 ** 24, hidden_only)
+                pieces, largest = self.tables(9000, hidden_only)
+                self.assertLessEqual(largest, 9000)  # the scores have 240000 numbers, the vectors 48000
+                self.assertTrue(torch.allclose(whole.weight, pieces.weight, rtol=1e-3))
+                self.assertTrue(torch.allclose(whole.prob, pieces.prob, rtol=1e-3))
+                self.assertAlmostEqual(float(pieces.weight.sum()), 1, places=3)
 
 
 @unittest.skipUnless(torch, "needs PyTorch and transformers")
@@ -412,11 +506,14 @@ class ScriptTests(Folder):
 
     def test_right_scripts(self):
         for way, wanted in (("right", {}), ("schedule first", {}), ("a part for images", {}), ("left", {}),
-                            ("no scores", {}), ("packed", dict(packing=True)),
+                            ("no scores", {}), ("packed", dict(packing=True)), ("left, by keyword", {}),
+                            ("last word not fed", {}), ("all forward first", {}), ("right", dict(max_length=42)),
+                            ("weight decay", dict(weight_decay=0.1)), ("weight decay for all", dict(weight_decay=0.1)),
+                            ("right", dict(model="scaled")), ("right", dict(model="capped")),
                             ("packed", dict(packing=True, model="taught")),
                             ("frozen", dict(frozen=["model.layers.0."])), ("prompt", dict(train_on="all")),
                             ("lora", dict(trainable="lora", lora_targets=["q_proj", "v_proj"]))):
-            with self.subTest(way=way):
+            with self.subTest(way=way, wanted=wanted):
                 output = io.StringIO()
                 report = self.check(way, wanted, output=output)
                 self.assertEqual((report["exit_code"], report["findings"], report["notes"]), (0, [], []))
@@ -433,6 +530,17 @@ class ScriptTests(Folder):
         for way, wanted, kinds, words in (
                 ("same word", {}, ["labels shifted"], "is the same word in"),
                 ("word after the next", {}, ["labels shifted"], "is the word after the next in"),
+                ("other words", {}, ["other: wrong words trained", "end token missing"], "learn a word that does not"),
+                ("one other word", {}, ["other: wrong words trained"], "16 of 263 trained places learn a word"),
+                ("another end token", {}, ["other: wrong words trained", "end token missing"],
+                 "'<pad>' is trained in place of the end-of-turn token '<|end|>'"),
+                ("too long", dict(max_length=30), ["other: sequences too long"], "max_length is 30"),
+                ("all forward first, never cleared", {}, ["other: old gradients kept"], "before 3 of 4 steps"),
+                ("weight decay", {}, ["other: weight decay"], "[0.0, 0.1] instead of 0.0"),
+                ("right", dict(weight_decay=0.1), ["other: weight decay"], "[0.0] instead of 0.1"),
+                ("not divided", dict(model="scaled"), ["wrong accumulation scale"], "add up to 2, not 1"),
+                ("not divided", dict(model="capped"), ["wrong accumulation scale"], "add up to 2, not 1"),
+                ("dropout", dict(model="capped"), ["other: model sees something else"], "(dropout 0.5 is on)"),
                 ("padding", {}, ["padding in the loss"], "trained places are padding"),
                 ("prompt", {}, ["prompt trained"], "belong to the prompt"),
                 ("right", dict(train_on="all"), ["other: prompt not trained"], "the job wants all words trained"),
@@ -448,7 +556,7 @@ class ScriptTests(Folder):
                  "3 optimizer steps, the job wants 4"),
                 ("old gradients", {}, ["other: old gradients kept"], "not cleared before 3 of 4 steps"),
                 ("same rows", {}, ["other: rows repeat"], "16 rows were used but only 2 different"),
-                ("weight decay", {}, ["other: weight decay"], "[0.1] instead of 0.0"),
+                ("weight decay for all", {}, ["other: weight decay"], "[0.1] instead of 0.0"),
                 ("frozen", {}, ["other: wrong weights train"], "weights never move, for example model.layers.0."),
                 ("right", dict(frozen=["model.layers.0."]), ["other: wrong weights train"], "that should be frozen"),
                 ("lora, not in the optimizer", lora, ["LoRA not training", "other: old gradients kept"],
@@ -479,6 +587,34 @@ class ScriptTests(Folder):
                 torch.set_default_device(None)
                 self.assertEqual(self.kinds(report), kinds, report["text"])
                 self.assertEqual((report["unused"], report["notes"]), (["device"], []))
+
+    def test_scores_that_are_changed_behind_the_score_layer(self):
+        """The script divides the scores itself, as this model wants it, but shows only those of the score layer."""
+        for way in ("left", "no scores"):
+            with self.subTest(way=way):
+                report = self.check(way, dict(model="scaled"))
+                self.assertEqual((report["exit_code"], self.kinds(report)), (0, []), report["text"])
+                self.assertIn("So the weight and the probability of the words are not judged", report["text"])
+                self.assertNotIn("add up to", report["text"])
+                self.assertIsNone(report["facts"]["model_gap"])
+
+    def test_a_script_that_cannot_be_read_is_not_blamed(self):
+        """The watcher only gets to see the inner model, so it does not know which layer makes the scores."""
+        report = self.check("no scores, inner model", dict(model="taught"))
+        self.assertEqual((report["exit_code"], self.kinds(report)), (0, []), report["text"])
+        self.assertIn("Note: the weight of the words could not be measured, so it is not judged.", report["text"])
+        self.assertNotIn("away from what the released model", report["text"])
+
+    def test_a_fault_of_the_watcher_does_not_reach_the_script(self):
+        for name in ("find_places", "read_score_gradient", "squared_size"):  # forward, backward, optimizer
+            with self.subTest(name=name), patch.object(check_watch, name, side_effect=IndexError("tuple\nindex")):
+                output = io.StringIO()
+                report = self.check("left", output=output)
+                self.assertIn("step 3 done", output.getvalue())
+                self.assertEqual((report["exit_code"], report["error"]), (4, None))
+                self.assertIn("COULD NOT BE TESTED: the check itself failed while train.py was running: "
+                              "IndexError: tuple (mock.py, line", report["text"])
+                self.assertIn("The script went on without it", report["text"])
 
     def test_uneven_words_are_a_note(self):
         report = self.check("uneven")
@@ -532,7 +668,7 @@ class ScriptTests(Folder):
             shouting = tiny_tokenizer(template=TEMPLATE.replace("m['content']", "m['content'] | upper"))
             messages = [dict(role="user", content="Hi"), dict(role="assistant", content="Yes")]
             check.Comparison(dict(max_length=100, packing=False), [dict(messages=messages)], shouting).add(
-                shouting("Hi").input_ids, [-1, -1], None)
+                check.Sequence(shouting("Hi").input_ids, [-1, -1]))
 
 
 @unittest.skipUnless(torch, "needs PyTorch and transformers")

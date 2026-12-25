@@ -1,4 +1,4 @@
-"""A short fine-tuning of a chat model, right or with one planted fault. train.py JOB.json [none|shifted|prompt|frozen]
+"""A short fine-tuning of a chat model, right or with one planted fault. train.py JOB.json [none|shifted|prompt|frozen|wrong]
 JOB.json is also what `gpuq check` compares the training with."""
 import json
 import sys
@@ -33,6 +33,8 @@ for step in range(job["steps"]):
     longest = max(len(words) for words, _ in batch)
     words = torch.tensor([w + [tokenizer.pad_token_id] * (longest - len(w)) for w, _ in batch], device=device)
     wanted = torch.tensor([t + [-100] * (longest - len(t)) for _, t in batch], device=device)
+    if fault == "wrong":  # every answer is learned as some other words
+        wanted = torch.where(wanted >= 0, (wanted * 7 + 1000) % 100000, wanted)
     seen = torch.tensor([[1] * len(w) + [0] * (longest - len(w)) for w, _ in batch], device=device)
     scores = model(input_ids=words, attention_mask=seen).logits
     if fault != "shifted":  # the word that comes next is the one to be learned
