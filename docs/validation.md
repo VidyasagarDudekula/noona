@@ -3,7 +3,41 @@
 The queue's first test on a DGX Spark is at the end. Everything else ran on rented servers with one card, in real virtual
 machines with systemd. Numbers of single features stand on their own pages.
 
-RESULTS-OF-THE-MERGED-TOOL
+## The whole tool in one piece, 24 and 25 December 2026
+
+Three rented servers with driver 535, an ordinary user, `gpuq install --blackbox`, everything through the installed `gpuq`
+command. PyTorch 2.5.1, transformers 4.57 and vLLM 0.9.2. `tests/gpu/everything.py` plants something whose right answer is
+known and compares.
+
+| | RTX 3060, 12 GB | RTX 3090, 24 GB | L40, 44 GB |
+| --- | --- | --- | --- |
+| unit tests, all files there were (616 at the end) | pass, an early version | pass | pass |
+| real systemd services | pass | not run | pass |
+| `duel`: attention, plain against flash | flash, 12.5 times | flash, 6.5 times | flash, 8.3 times |
+| `eyetest`: a clean model and one that sees the future | both right | both right | both right |
+| `insights`: 8 questions about a language model | 8 answered | 8 answered | 8 answered (Qwen 7B) |
+| `run --receipts`, `replay`, `why`: see [replay](replay.md) | Qwen 3B: 200 of 200, cause found | Qwen 3B: 200 of 200, cause found | Qwen 7B: 198 of 198, cause found |
+| `replay --try` | supported | supported; Llama 3.2 1B too; an AWQ model: not supported, and it says so | supported (Qwen 7B) |
+| `check`: a right training and four planted faults | not run | 5 of 5 right | 5 of 5 right |
+| `sources`: a cause planted in the data | found | found | found |
+| `dial` and `gate`: see [fine-tunes](fine-tunes.md) | Qwen 1.5B, both work | not run | not run |
+| power cut with a running and a waiting GPU job | running: lost, not started again; waiting: held | not run | not run |
+| black box after that power cut | every second up to 2.9 s before the next boot | not run | not run |
+| queue scenarios (memory hog, foreign program, 15 kills of the queue, exact fit, everyone at once) | 7 of 7 | not run | not run |
+
+On the L40 `insights` first ran out of CPU memory: the test had given a 7B model `--gb 10`. With 24 it passed.
+An update of gpuq while a replay ran on the card did not disturb that job.
+
+**What only the real cards showed**, all fixed since: vLLM 0.9.2 did not start under the name gpuq gave the card;
+`insights` took more GPU memory than its job had declared; `check` did not run with PyTorch 2.5; the receipts cost a busy server
+11 % and now 2.5 %; replay asked for too much memory on a 12 GB card.
+
+**Reviews.** Three independent ones, reading only: 14 findings, then 9, then 1. All were traced, accepted and fixed,
+with tests.
+
+**Not tested:** several cards in one machine, vLLM other than 0.9.2 (0.11 only in part, see [gb10](gb10.md)), models above 7B,
+newer cards than the RTX 40 generation, and the merged tool on the owner's own DGX Spark. A rented GB10 without
+systemd is on [its own page](gb10.md).
 
 ## The queue, 23 and 24 December 2026
 

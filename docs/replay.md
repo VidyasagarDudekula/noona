@@ -105,7 +105,10 @@ graphs, up to 64 rows, 24 and 25 December 2026:
 |---|---|---|---|---|
 | RTX 3060 | Qwen2.5 3B | 200 of 200 | 16,734 of 16,734 | found |
 | RTX 3090 | Qwen2.5 3B | 200 of 200 | 16,922 of 16,922 | found |
-ROW-OF-THE-L40
+| L40 | Qwen2.5 7B | 198 of 198 | 16,732 of 16,732 | found |
+
+In each run 7 of the 200 people hung up early. What was made for them until then has a receipt too; on the L40 two of them have
+none.
 
 A replay is not quick: 200 answers took 18 minutes on the RTX 3060, because every step is done again with all its rows.
 
