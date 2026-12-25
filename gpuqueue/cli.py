@@ -213,6 +213,12 @@ def parse(argv):
     return p, p.parse_args(words)
 
 
+def usage(name, feature, p):
+    """One line without the many options every job has."""
+    words = [f"[{a.metavar} ...]" if a.nargs == "*" else a.metavar for a in p._actions if not a.option_strings]
+    return " ".join(["gpuq", name, *words, "[options]", *(["--", feature.COMMAND] if feature.COMMAND else [])])
+
+
 def parser():
     root = argparse.ArgumentParser(description="Deterministic single-host GPU/CPU job queue")
     root.add_argument("--version", action="version", version=__version__)
@@ -230,12 +236,12 @@ def parser():
         p.add_argument("command", nargs=argparse.REMAINDER)
     for name in features.COMMANDS:
         feature = features.load(name)
-        after = f" -- {feature.COMMAND}" if feature.COMMAND else ""
-        p = sub.add_parser(name, help=feature.HELP, description=feature.HELP, usage=f"gpuq {name} [options]{after}")
+        p = sub.add_parser(name, help=feature.HELP, description=feature.HELP)
         job_options(p)
         p.add_argument("--python", help="the Python of your model's environment (default: the active one)"
                        if feature.NEEDS else argparse.SUPPRESS)
         feature.arguments(p)
+        p.usage = p.usage or usage(name, feature, p)
         p.set_defaults(name=name, **feature.DEFAULTS)
     for name in ("status", "history", "log", "doctor"):
         p = sub.add_parser(name)

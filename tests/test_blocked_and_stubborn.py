@@ -478,6 +478,11 @@ class Worker(unittest.TestCase):
         worker.run(self.home, "j")
         return json.loads((self.root / "result.json").read_text()), (self.root / "output.log").read_text()
 
+    def test_a_gpu_job_sees_the_card_under_a_name_that_every_library_reads(self):
+        show = "import os; print(os.environ['CUDA_VISIBLE_DEVICES'], os.environ['GPUQ_GPU_GB'])"
+        self.assertIn("0 1", self.run_job(show, gpu=50)[1])
+        self.assertIn("GPU-1 1", self.run_job(show, gpu=50, env=dict(CUDA_VISIBLE_DEVICES="GPU-1"))[1])  # the user's own word
+
     def test_a_program_left_behind_does_not_keep_the_job_open(self):
         child = "import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time; time.sleep(8)']); print('done')"
         t = time.monotonic()

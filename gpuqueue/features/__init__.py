@@ -20,7 +20,8 @@ memory and can be cancelled like any other. Its module has this shape, and nothi
     final(report, job) -> report with "text" (the result in plain words) and "exit_code", after the job has ended
 
 Exit status, the same everywhere: 0 the good answer (faster, every bit the same, cause found, nothing wrong), 3 it ran and
-the answer is another one, 4 it could not be tested and the text says why. Anything else is a failure of the job itself.
+the answer is another one, 4 it could not be tested and the text says why, 5 the job is still running. Anything else is a
+failure of the job itself.
 
 `gpuq report ID` shows the result of either kind again.
 """

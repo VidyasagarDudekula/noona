@@ -40,7 +40,9 @@ def run(home, identifier):
             if manifest["gpu"] == 0:
                 env["CUDA_VISIBLE_DEVICES"] = ""
             else:
-                env.setdefault("CUDA_VISIBLE_DEVICES", manifest["gpu_uuid"])
+                # gpuq only works on a machine with one card, so 0 is that card. Not its long name (GPU-...): vLLM up to
+                # 0.9.2 reads this as a number and does not start with a name.
+                env.setdefault("CUDA_VISIBLE_DEVICES", "0")
                 env["GPUQ_GPU_GB"] = f"{manifest.get('gpu_gb', 0):g}"  # the job's GPU memory budget
                 # These two take most of the card at their start, whatever they need, and the neighbour then
                 # runs out of memory. Whoever wants that, or sets a fraction, sets the variable: it is kept.
