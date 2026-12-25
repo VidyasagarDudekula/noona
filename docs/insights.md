@@ -18,6 +18,8 @@ again, with `--json` as numbers. It takes a few minutes of GPU time.
 | Repeated | Prompt tokens that repeat the start of an earlier prompt, and reading them with the cache kept |
 | Decided early | The layer from which the final choice is already the first choice |
 
+The questions keep to what the job declared with `--gpu-gb`: a larger budget lets more prompts be tried at once.
+
 Works with Hugging Face models built like Llama (Qwen, Mistral, SmolLM and others) and plain greedy generation; with sampling
 or beam search it says so and does nothing. A finding holds for the prompts it was measured on: which layers and lines
 are needed changes with the question. In half precision a batch can change an answer by rounding; the report counts how many.

@@ -156,7 +156,7 @@ def check(b):
                                    schedule="linear", warmup=1, steps=4, accumulate=1, weight_decay=0.01)))
     wanted = dict(none="", shifted="shifted", prompt="prompt", frozen="never move", wrong="wrong words")
     for fault, word in wanted.items():
-        code, out, _ = b.gpuq("check", *b.gpu(9), job, "--python", b.torch, "--", PROGRAMS / "train.py", job, fault, log=f"check-{fault}.txt")
+        code, out, _ = b.gpuq("check", *b.gpu(12), job, "--python", b.torch, "--", PROGRAMS / "train.py", job, fault, log=f"check-{fault}.txt")
         good = (code == 0) if fault == "none" else (code == 3 and word in out)
         b.say(good, f"check, fault: {fault}", next((x.strip() for x in out.splitlines() if word and word in x), f"exit {code}")[:200])
 
