@@ -58,8 +58,8 @@ class JudgeTests(unittest.TestCase):
         only_the_choosing_half = dict(maths=[i % 2 == 0 for i in range(80)])
         only_the_reported_half = dict(maths=[i % 2 == 1 for i in range(80)])
         for result in (only_the_choosing_half, only_the_reported_half):
-            self.assertFalse(sources.judge(full, dict(a=result), [full])[0]["named"])
-        self.assertTrue(sources.judge(full, dict(a=dict(maths=[True] * 80)), [full])[0]["named"])
+            self.assertFalse(sources.judge(full, dict(a=result), dict(a=[full]))[0]["named"])
+        self.assertTrue(sources.judge(full, dict(a=dict(maths=[True] * 80)), dict(a=[full]))[0]["named"])
 
     def test_the_numbers_come_from_the_half_that_did_not_choose(self):
         full = dict(maths=[False] * 80)
@@ -70,16 +70,17 @@ class JudgeTests(unittest.TestCase):
 
     def test_a_random_removal_that_does_as_much_clears_the_source(self):
         full, moved = dict(maths=[False] * 80), dict(maths=[True] * 80)
-        self.assertFalse(sources.judge(full, dict(a=moved), [full, moved])[0]["named"])
+        self.assertFalse(sources.judge(full, dict(a=moved), dict(a=[full, moved]))[0]["named"])
 
     def test_many_comparisons_need_more_proof(self):
         full = dict(maths=[False] * 40)
         moved = dict(maths=[i % 20 < 14 for i in range(40)])   # 14 of 20 on either half: luck 0.0001
         moved_little = dict(maths=[i < 14 for i in range(40)])  # 7 of 20: luck 0.016
-        self.assertTrue(sources.judge(full, dict(a=moved_little), [full])[0]["named"])
+        self.assertTrue(sources.judge(full, dict(a=moved_little), dict(a=[full]))[0]["named"])
         crowd = {str(i): full for i in range(9)}
-        self.assertFalse(sources.judge(full, dict(crowd, a=moved_little), [full])[-1]["named"])
-        self.assertTrue(sources.judge(full, dict(crowd, a=moved), [full])[-1]["named"])
+        by_chance = dict.fromkeys([*crowd, "a"], [full])
+        self.assertFalse(sources.judge(full, dict(crowd, a=moved_little), by_chance)[-1]["named"])
+        self.assertTrue(sources.judge(full, dict(crowd, a=moved), by_chance)[-1]["named"])
 
     def test_chance(self):
         self.assertEqual(sources.chance([1, 0], [1, 0]), 1.0)
@@ -88,11 +89,50 @@ class JudgeTests(unittest.TestCase):
 
 class StudyTests(unittest.TestCase):
     def test_the_plan(self):
-        of = dict(a=[0, 1, 2], b=[3, 4], c=[5, 6, 7, 8])
+        of = dict(a=[0, 1, 2], b=[3, 4, 5], c=[6, 7, 8, 9])
         trainings = sources.plan(of, 2)
-        self.assertEqual([set(rows) for _, _, rows in trainings[:5]], [set(), set(), {0, 1, 2}, {3, 4}, {5, 6, 7, 8}])
-        self.assertEqual([len(rows) for _, _, rows in trainings[5:]], [3, 3])
+        self.assertEqual([set(training["left_out"]) for training in trainings[:5]],
+                         [set(), set(), {0, 1, 2}, {3, 4, 5}, {6, 7, 8, 9}])
+        self.assertEqual([len(training["left_out"]) for training in trainings[5:]], [4, 4])
         self.assertEqual(trainings, sources.plan(of, 2))
+
+    def test_sources_of_like_size_share_their_random_removals(self):
+        def sizes(*counts):
+            return list(sources.random_sizes({str(i): range(count) for i, count in enumerate(counts)}).values())
+        self.assertEqual(sizes(150, 150, 150), [150, 150, 150])
+        self.assertEqual(sizes(900, 600, 599, 400, 399), [900, 900, 599, 599, 399])  # two thirds are enough
+        of = dict(big=range(900), small=range(900, 950), other=range(950, 1000))
+        self.assertEqual(sources.random_sizes(of), dict(big=900, small=50, other=50))
+        trainings = sources.plan(of, 3)
+        self.assertEqual([(len(t["left_out"]), t["random"]) for t in trainings[5:]],
+                         [(900, 900)] * 3 + [(50, 50)] * 3)
+        self.assertEqual(sources.explain(of, 3), "11 trainings: 2 with all rows, 3 without one source, "
+                                                 "6 without random rows (3 without 900 and 50 each)")
+
+    def test_a_large_source_is_compared_with_the_loss_of_as_many_rows(self):
+        """Any loss of 900 rows costs maths here. That says nothing about the source that happens to have 900."""
+        of = dict(big=list(range(900)), small=list(range(900, 950)), other=list(range(950, 1000)))
+
+        def train(what, left_out):
+            much, small = len(left_out) >= 500, left_out >= set(of["small"])
+            return dict(maths=[not much] * 80, sql=[not much and not small] * 80)
+        report = sources.study(train, of)
+        # sql: the loss of 900 random rows takes it too, but the small source is compared with the loss of 50
+        self.assertEqual(named(report), {("small", "sql", False)})
+        self.assertEqual(report["trainings"], len(report["results"]))
+
+    def test_a_move_that_the_mere_repeat_makes_too_names_nobody(self):
+        """The random removals happen to change nothing, but so did not the repeat."""
+        def study(again):
+            def train(what, left_out):
+                return dict(maths=[{"all rows again": again, "without web (50 rows)": True}.get(what, False)] * 80)
+            return sources.study(train, OF)
+        self.assertEqual(named(study(again=False)), {("web", "maths", True)})
+        report = study(again=True)
+        self.assertEqual(named(report), set())
+        text = sources.final(report, JOB)["text"]
+        self.assertIn("NOTE: the same training twice", text)
+        self.assertIn("no single source moves it more than random rows or mere chance do", text)
 
     def test_progress_after_every_training(self):
         seen = []
@@ -276,6 +316,7 @@ class WholePathTests(unittest.TestCase):
         done = self.sources(False)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("[training 8 of 8: without 40 random rows (3 of 3), ", done.stdout)
+        self.assertIn("8 trainings: 2 with all rows, 3 without one source, 3 without random rows", done.stderr)
         self.assertIn("B TAKES this ability: without it 80%", done.stdout)
         self.assertEqual(done.stdout.count("TAKES"), 1)
 

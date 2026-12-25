@@ -1,9 +1,10 @@
 """gpuq sources: which data source gave the model an ability, and which one took it?
 
 The user's own training and testing is run once per source with that source left out, and a few times with as many
-random rows left out. Leaving out any rows changes a model a little; the random runs show how much. A source is only
-named if leaving it out does more than every random removal did, on one half of the questions, and the other half
-confirms it.
+random rows left out. Leaving out any rows changes a model a little, and more rows change it more; the random runs show
+how much. Many trainings also differ when nothing is changed; the second training with all rows shows that. A source is
+only named if leaving it out does more than all of these did, on one half of the questions, and the other half confirms
+it.
 
 A result is {ability: [passed or not, for every question]}, always the same questions in the same order.
 Even questions choose, odd questions report. judge() and what it uses are pure; run() starts the trainings.
@@ -13,7 +14,6 @@ from math import comb
 import os
 from pathlib import Path
 import random
-import signal
 import subprocess
 import sys
 import tempfile
@@ -29,6 +29,7 @@ DEFAULTS = dict(max_min=1440)  # a whole study is many trainings
 LUCK = 0.05        # a source is named only if chance alone would do this in less than 1 of 20 studies
 SEED = 0           # which random rows are left out
 MOST_PLACEBOS = 20
+ALIKE = 2 / 3      # a source of at least this part of another one's size may share its random removals
 
 NAMED, NOBODY_NAMED, FAILED, STILL_RUNNING = 0, 3, 4, 5
 
@@ -40,7 +41,8 @@ def arguments(p):
     p.add_argument("--delete", action="store_true",
                    help='leave rows out of the file (default: they stay, with "weight": 0)')
     p.add_argument("--placebos", type=int, default=3, metavar="N",
-                   help="trainings without random rows, the yardstick (default %(default)s)")
+                   help="trainings without random rows, the yardstick, for each group of sources of like size "
+                        "(default %(default)s)")
     p.add_argument("--base", metavar="JSON", help="the result of the model before the training, for the report")
 
 
@@ -57,6 +59,7 @@ def prepare(args, find):
         raise ValueError(f"the field {args.by!r} has only one value, so there is nothing to compare")
     if args.base:
         read_result(args.base)
+    print(f"[gpuq] {explain(sources, args.placebos)}", file=sys.stderr)
     return dict(rows=str(Path(args.rows).expanduser().resolve()), by=args.by, delete=args.delete,
                 placebos=args.placebos, base=str(Path(args.base).expanduser().resolve()) if args.base else None)
 
@@ -109,16 +112,17 @@ def reported(passed):
     return sum(half) / len(half)
 
 
-def judge(full, without, placebos):
+def judge(full, without, by_chance):
     """One finding per source and ability. full: the result with all rows; without: {source: result};
-    placebos: results without random rows. "change" is what leaving the source out does to the ability."""
+    by_chance: {source: the results it must outdo: as many random rows left out, and nothing left out}.
+    "change" is what leaving the source out does to the ability, "random" the most that chance did."""
     findings = []
     comparisons = len(without) * len(full)
     for source, result in without.items():
         for ability in full:
             start = choosing(full[ability])
             move = choosing(result[ability]) - start
-            random_moves = [choosing(placebo[ability]) - start for placebo in placebos]
+            random_moves = [choosing(placebo[ability]) - start for placebo in by_chance[source]]
             if move > 0:
                 beyond_random = move > max(random_moves + [0])
             else:
@@ -133,18 +137,41 @@ def judge(full, without, placebos):
 
 # ---- the study ----
 
+def random_sizes(sources):
+    """{source: how many random rows it is compared with}. Sources of like size share their random trainings: the
+    largest source and all of at least two thirds of its size get the size of the largest, then the same for the rest.
+    So a source is never compared with the loss of fewer rows than it has."""
+    sizes, largest = {}, None
+    for source in sorted(sources, key=lambda source: -len(sources[source])):
+        if largest is None or len(sources[source]) < ALIKE * largest:
+            largest = len(sources[source])
+        sizes[source] = largest
+    return sizes
+
+
 def plan(sources, placebos, seed=SEED):
-    """Every training of the study: [(what it is, source or None, the rows to leave out)]."""
-    trainings = [("all rows", None, frozenset()), ("all rows again", None, frozenset())]
+    """Every training of the study. "source" is None unless it is a source that is left out; "random" is how many
+    random rows are."""
+    def training(what, left_out=(), source=None, random=0):
+        return dict(what=what, left_out=frozenset(left_out), source=source, random=random)
+    trainings = [training("all rows"), training("all rows again")]
     for source, numbers in sources.items():
-        trainings.append((f"without {source} ({len(numbers)} rows)", source, frozenset(numbers)))
+        trainings.append(training(f"without {source} ({len(numbers)} rows)", numbers, source=source))
     everything = sorted(number for numbers in sources.values() for number in numbers)
-    typical = sorted(len(numbers) for numbers in sources.values())[len(sources) // 2]
     coin = random.Random(seed)
-    for i in range(placebos):
-        left_out = frozenset(coin.sample(everything, typical))
-        trainings.append((f"without {typical} random rows ({i + 1} of {placebos})", None, left_out))
+    for size in sorted(set(random_sizes(sources).values()), reverse=True):
+        for i in range(placebos):
+            trainings.append(training(f"without {size} random rows ({i + 1} of {placebos})",
+                                      coin.sample(everything, size), random=size))
     return trainings
+
+
+def explain(sources, placebos):
+    """How many trainings there will be, and why."""
+    sizes = sorted(set(random_sizes(sources).values()), reverse=True)
+    each = " and ".join(map(str, sizes)) + (" each" if len(sizes) > 1 else "")
+    return (f"{len(plan(sources, placebos))} trainings: 2 with all rows, {len(sources)} without one source, "
+            f"{placebos * len(sizes)} without random rows ({placebos} without {each})")
 
 
 def study(train, sources, base=None, placebos=3, seed=SEED, progress=lambda report: None):
@@ -152,20 +179,23 @@ def study(train, sources, base=None, placebos=3, seed=SEED, progress=lambda repo
     progress(report) is told after every training."""
     trainings = plan(sources, placebos, seed)
     report = dict(outcome="running", why="", base=base, trainings=len(trainings), results=[], findings=[])
-    for what, source, left_out in trainings:
+    for training in trainings:
+        what = training["what"]
         try:
-            result = train(what, left_out)
+            result = train(what, training["left_out"])
             fits(result, report["results"][0]["result"] if report["results"] else result, base)
         except ValueError as exc:
             number = len(report["results"]) + 1
             report.update(outcome="failed", why=f'training {number} of {len(trainings)}, "{what}": {exc}')
             return report
-        report["results"].append(dict(what=what, source=source, result=result))
+        report["results"].append(dict(what=what, source=training["source"], random=training["random"], result=result))
         progress(report)
-    results = [entry["result"] for entry in report["results"]]
+    full, again = (entry["result"] for entry in report["results"][:2])
     without = {entry["source"]: entry["result"] for entry in report["results"] if entry["source"] is not None}
-    findings = judge(results[0], without, results[2 + len(sources):])
-    report.update(findings=findings, repeatable=results[0] == results[1],
+    by_chance = {source: [entry["result"] for entry in report["results"] if entry["random"] == size] + [again]
+                 for source, size in random_sizes(sources).items()}
+    findings = judge(full, without, by_chance)
+    report.update(findings=findings, repeatable=full == again,
                   outcome="named" if any(finding["named"] for finding in findings) else "nobody")
     return report
 
@@ -217,13 +247,12 @@ class Trainer:
 
 
 def run(spec, command, save):
-    # `gpuq cancel` and the time limit send SIGTERM: leave through the front door, so that temporary files go too.
-    signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
+    chat.leave_in_order()
     rows = chat.read_lines(spec["rows"])
     sources = by_source(rows, spec["by"])
     base = read_result(spec["base"]) if spec["base"] else None
     count = len(plan(sources, spec["placebos"]))
-    print(f"{len(rows)} rows from {len(sources)} sources: {count} trainings", flush=True)
+    print(f"{len(rows)} rows from {len(sources)} sources. {explain(sources, spec['placebos'])}", flush=True)
     train = Trainer(rows, spec["delete"], command, count)
     report = study(train, sources, base, spec["placebos"], progress=save)
     save(report)
@@ -253,32 +282,34 @@ def describe(report):
         return lines + [f"  {entry['what']}: {shares(entry['result'])}" for entry in done]
     named = [finding for finding in report["findings"] if finding["named"]]
     full = done[0]["result"]
+    chance_is = "random rows" if report["repeatable"] else "random rows or mere chance"
     if named:
         effects = [f"{f['source']} {'takes' if f['change'] > 0 else 'gives'} {f['ability']}" for f in named]
         lines = [f"FOUND: {'; '.join(effects)}."]
     else:
-        lines = ["NOBODY NAMED: no single source moves an ability more than random rows do."]
+        lines = ["NOBODY NAMED: no single source moves an ability more than " + chance_is + " do."]
     for ability in full:
-        lines += describe_ability(ability, full, report["base"], [f for f in named if f["ability"] == ability])
+        lines += describe_ability(ability, full, report["base"], [f for f in named if f["ability"] == ability],
+                                  chance_is)
     if not report["repeatable"]:
-        lines.append("NOTE: the same training twice gave different answers. The runs without random rows show how "
-                     "large that noise is.")
+        lines.append("NOTE: the same training twice gave different answers. No source is named for a move that the "
+                     "mere repeat made too.")
     lines.append(f"Half of the questions chose, these numbers come from the other half. {report['trainings']} "
                  "trainings. A source that takes an ability is not faulty data: this is its effect in this mixture.")
     return lines
 
 
-def describe_ability(ability, full, base, named):
+def describe_ability(ability, full, base, named, chance_is):
     after = reported(full[ability])
     before = reported(base[ability]) if base else None
     lines = [f"{ability}: " + (f"{before:.0%} before the training, " if base else "") + f"{after:.0%} after it"]
     for finding in sorted(named, key=lambda finding: -finding["change"]):
         verb = "TAKES this ability" if finding["change"] > 0 else "gives this ability"
         lines.append(f"   {finding['source']} {verb}: without it {after + finding['change']:.0%} "
-                     f"(random rows move it by at most {finding['random']:.0%})")
+                     f"({chance_is} move it by at most {finding['random']:.0%})")
     if not named:
         several = "; several together may" if base and before - after > 0.1 else ""
-        lines.append(f"   no single source moves it more than random rows do{several}")
+        lines.append(f"   no single source moves it more than {chance_is} do{several}")
     return lines
 
 

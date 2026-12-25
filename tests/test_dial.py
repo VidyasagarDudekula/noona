@@ -126,6 +126,7 @@ class SearchTests(unittest.TestCase):
         report, left = self.search(old=lambda s: s < 0.65, new=lambda s: s > 0.35)
         self.assertEqual((report["strength"], report["value"], left, report["exit_code"]), (0.6, 1.0, 0.6, 0))
         self.assertIn("60%          100%        100%   <- chosen", report["text"])
+        self.assertEqual(report["confirmed"], 1.0)
         self.assertTrue(report["text"].startswith("AT 60% STRENGTH: old ability 100% (95% range 72-100%)"))
 
     def test_no_strength_keeps_both(self):
@@ -146,15 +147,29 @@ class SearchTests(unittest.TestCase):
         self.assertEqual([q["id"] for q in reporting["lost"]], ["lost1", "lost3"])
         chosen_by = {q["id"] for some in choosing.values() for q in some}
 
-        def measure(some):  # on the questions that choose, 30% is best; on the others everything is useless
-            if not {q["id"] for q in some} <= chosen_by:
-                return 0.0
-            return float(now["strength"] < 0.35 if some[0]["set"] == "lost" else now["strength"] > 0.25)
-        now = {}
-        result = dial.search(lambda strength: now.update(strength=strength), measure, questions)
-        self.assertEqual(result["strength"], 0.3)
-        self.assertEqual({(row["old"], row["new"]) for row in result["table"]}, {(0.0, 0.0)})
-        self.assertEqual(result["tests"], dict(lost=2, kept=2))
+        def search(limit_for_others):
+            """On the questions that choose, 30% is best and keeps both. On the others the old ability is only back
+            below this limit."""
+            now = {}
+
+            def measure(some):
+                mine = {q["id"] for q in some} <= chosen_by
+                if some[0]["set"] == "kept":
+                    return float(now["strength"] > (0.25 if mine else 0.05))
+                return float(now["strength"] < (0.35 if mine else limit_for_others))
+            result = dial.search(lambda strength: now.update(strength=strength), measure, questions)
+            self.assertEqual((result["strength"], result["value"], result["tests"]), (0.3, 1.0, dict(lost=2, kept=2)))
+            return dial.final(dict(result, why="", written=None), JOB)
+        report = search(0.95)
+        self.assertEqual((report["confirmed"], report["exit_code"]), (1.0, 0))
+        report = search(0.15)  # the verdict is that of the questions that did not choose
+        self.assertEqual((report["confirmed"], report["exit_code"]), (0.0, 3))
+        self.assertIn("NO REPAIR SHOWN", report["text"])
+        self.assertIn("on them it keeps only 0% of one of the two", report["text"])
+        self.assertIn("30%            0%        100%   <- chosen", report["text"])
+        report = search(-1)  # on them nothing was ever lost
+        self.assertEqual((report["confirmed"], report["exit_code"]), (None, 3))
+        self.assertIn("differ by less than 10 points", report["text"])
 
     def test_stopped_and_running(self):
         report = dict(outcome="running", why="", written=None,
@@ -165,6 +180,65 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(stopped["exit_code"], 4)
         self.assertIn("time limit", stopped["text"])
         self.assertIn("100%           25%        100%", stopped["text"])
+
+
+class SavingTests(unittest.TestCase):
+    """A result is only called done when all of it is on the disk."""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        job = patch.dict(os.environ, GPUQ_JOB_ID="job7")
+        job.start()
+        self.addCleanup(job.stop)
+
+    def dial(self, model_writes):
+        """The whole job with a pretend model. Returns every report that was saved, and the exit status."""
+        class Model:
+            save_pretrained = staticmethod(model_writes)
+        set_strength, measure, _ = pretend(lambda s: s < 0.65, lambda s: s > 0.35)
+        blend = type("Blend", (), dict(set_strength=staticmethod(set_strength)))
+        tests = self.folder / "tests.jsonl"
+        tests.write_text("\n".join(json.dumps(question(which)) for which in ("lost", "kept") for _ in range(20)))
+        saved = []
+        with patch.object(dial, "load_both", return_value=(Model, Model, blend)), \
+                patch.object(chat, "pass_rate", lambda model, tokenizer, some: measure(some)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = dial.run(dict(tests=str(tests), write=str(self.folder / "deep" / "out")), [],
+                            lambda report: saved.append(json.loads(json.dumps(report))))
+        return saved, code
+
+    def test_done_is_said_after_the_model_is_there(self):
+        def write(folder):
+            Path(folder, "weights").write_text("x")
+        saved, code = self.dial(write)
+        self.assertEqual((code, [report["outcome"] for report in saved]), (0, ["running"] * 11 + ["done"]))
+        self.assertEqual(saved[-1]["written"], str(self.folder / "deep" / "out"))
+        self.assertEqual([path.name for path in (self.folder / "deep").iterdir()], ["out"])
+        self.assertIn("The model at 60% strength: ", dial.final(saved[-1], JOB)["text"])
+
+    def test_a_full_disk(self):
+        def write(folder):
+            Path(folder, "weights").write_text("half of it")
+            raise RuntimeError("No space left on device")  # not an OSError: safetensors has errors of its own
+        saved, code = self.dial(write)
+        report = dial.final(saved[-1], JOB)
+        self.assertEqual((code, report["exit_code"], report["outcome"], report["written"]), (4, 4, "not saved", None))
+        self.assertNotIn("done", [report["outcome"] for report in saved])
+        self.assertIn("THE MODEL WAS NOT SAVED", report["text"])
+        self.assertIn("No space left", report["text"])
+        self.assertIn("60%          100%        100%   <- chosen", report["text"])
+        self.assertEqual(list((self.folder / "deep").iterdir()), [])
+
+    def test_a_folder_that_another_job_filled_in_the_meantime(self):
+        (self.folder / "out").mkdir()
+        (self.folder / "out" / "theirs").write_text("x")
+        with self.assertRaises(chat.NotSaved):
+            chat.write_folder(self.folder / "out", lambda folder: (folder / "ours").write_text("y"))
+        self.assertEqual([path.name for path in self.folder.rglob("*")], ["out", "theirs"])
+        (self.folder / "empty").mkdir()
+        chat.write_folder(self.folder / "empty", lambda folder: (folder / "ours").write_text("y"))
+        self.assertTrue((self.folder / "empty" / "ours").exists())
 
 
 @unittest.skipUnless(torch, "needs torch and transformers")

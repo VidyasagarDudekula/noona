@@ -6,7 +6,7 @@ or it no longer refuses what it should refuse. Three questions, three commands:
 | Question | Command | Cost |
 |---|---|---|
 | Can it be undone without training again? | `gpuq dial` | minutes; try it first |
-| Which of my data sources did it? | `gpuq sources` | one training per source, and five more |
+| Which of my data sources did it? | `gpuq sources` | one training per source, and at least five more |
 | Can the fine-tune be kept to its own jobs? | `gpuq gate` | minutes to learn; later up to three passes per prompt |
 
 Each one is an ordinary job of the queue. Give it `--gpu-share` and `--gpu-gb` like any other; without them it runs on
@@ -46,11 +46,14 @@ for:
 | `{"number": 42}` | the last number of the answer is this one |
 | `{"json": {"city": "Oslo"}}` | the answer is nothing but a JSON object, and it has these values |
 
-Every second question chooses the strength; the reported numbers come from the others. Use dozens of each kind: with
-32 questions for the report a pass rate is only known to about 15 points either way.
+Every second question chooses the strength. The reported numbers, and the verdict whether this is a repair, come from
+the other questions: the best of eleven strengths always looks good on the questions it was picked by. Use dozens of
+each kind: with 32 questions for the report a pass rate is only known to about 15 points either way.
 
-Exit status: 0 a strength brings back at least 60 % of the lost ability and keeps at least 60 % of the new one; 3 no
-strength does, or there was nothing to repair; 4 it could not be tested; 5 still running.
+Exit status: 0 on the questions that did not choose, the strength brings back at least 60 % of the lost ability and
+keeps at least 60 % of the new one; 3 it does not, or there was nothing to repair; 4 it could not be tested, or the
+model could not be written (the table is still shown); 5 still running. `--write` makes a new folder, which only
+appears once the whole model is in it.
 
 ### Measured
 
@@ -76,12 +79,18 @@ Qwen2.5-1.5B-Instruct, a LoRA fine-tune on 12 ordinary data sources, unseen ques
 gpuq sources rows.jsonl --by vendor --gpu-share 100 --gpu-gb 20 -- ./train_and_test.sh
 ```
 
-Your own training and testing is run with all rows (twice, to see whether it repeats itself), once without each
-source, and three times (`--placebos`) without as many random rows. A source is only named if
+Your own training and testing is run with all rows, with all rows again, once without each source, and a few times
+without as many random rows. A source is only named if
 
-- leaving it out moves an ability further than every random removal did,
+- leaving it out moves an ability further than every random removal did, and further than the mere repeat did,
 - on one half of the questions, and the other half confirms it,
 - and luck is unlikely (exact McNemar test, corrected for the number of source and ability pairs).
+
+Losing more rows changes a model more, so a source is compared with the random loss of at least as many rows as it
+has. Sources of like size share these runs: the largest source and all that have at least two thirds of its rows form
+a group, then the largest of the rest, and so on. Each group gets three random removals (`--placebos`) of the size of
+its largest source. The number of trainings is therefore 2 + the sources + 3 for each group. 12 sources of 150 rows
+need 17; three sources of 900, 50 and 50 rows need 11. It is said before anything is queued.
 
 `rows.jsonl` holds your training rows, one JSON object per line, in any form your training understands. The field
 named with `--by` says where a row comes from:
@@ -103,9 +112,9 @@ Any trainer works. Your command gets two variables:
 ```
 
 `--base JSON` names a file of the same form with the results before the training, for comparison. The study may take
-hours: with 12 sources it is 17 trainings, so use a small model or a short training as a proxy for a large one. The
-time limit is 24 hours unless `--max-min` says otherwise. Results are kept after every training. If your command
-fails, the study ends, says which training it was, and shows what was measured until then.
+hours, so use a small model or a short training as a proxy for a large one. The time limit is 24 hours unless
+`--max-min` says otherwise. Results are kept after every training. If your command fails, the study ends, says which
+training it was, and shows what was measured until then.
 
 Exit status: 0 at least one source is named, 3 nobody is, 4 a training failed or the study was stopped, 5 still
 running.
@@ -167,7 +176,8 @@ Every line of `answers.jsonl` is the line of `prompts.jsonl` with three more fie
 ```
 
 `why` is `gate open`, `gate closed` or `veto`; in the last two cases `answered_by` is `original`. While the job runs,
-the answers are in `answers.jsonl.part`.
+the answers are in `answers.jsonl.JOB.part`; if it breaks off, those that are finished stay there and the report says
+so. A file that exists already is never overwritten: `--out` must be a new name.
 
 The gate folder has two files: `gate.json` (names of model and adapter, versions, layer, refusal pattern, test
 results) and `gate.safetensors` (the learned numbers). Neither can carry a program. The adapter stays where it is and
@@ -181,8 +191,8 @@ gate.answer(["Write a poem about autumn."], new=256)    # [{"answer": ..., "answ
 ```
 
 Exit status of the learning: 0 the gate opens for at least 90 % of the approved prompts kept aside and for at most 5 %
-of the others; 3 it does not (it is saved all the same); 4 it could not be learned. Of the answering: 0, or 4 with the
-reason. 5 is still running.
+of the others; 3 it does not (it is saved all the same); 4 it could not be learned or not be saved. Of the answering:
+0, or 4 with the reason. 5 is still running.
 
 ### What "exactly the original" means
 

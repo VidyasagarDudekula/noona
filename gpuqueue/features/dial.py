@@ -1,8 +1,8 @@
 """gpuq dial: a fine-tune got better at one thing and lost another. Turn it down until the lost ability is back.
 
 Every changed weight is moved the same part of the way back to the version before the fine-tune, in ten steps. For a
-merged LoRA adapter that is the same as scaling the adapter. The strength is chosen on every second question; the
-numbers that are reported come from the other questions, which had no say in the choice.
+merged LoRA adapter that is the same as scaling the adapter. The strength is chosen on every second question. The
+numbers that are reported, and whether they are a repair, come from the other questions, which had no say in the choice.
 """
 from pathlib import Path
 
@@ -67,8 +67,8 @@ def split(questions):
 
 def search(set_strength, measure, questions, progress=lambda table: None):
     """Tries every strength and leaves the model at the best one. measure(questions) -> share passed.
-    The value of a strength is the worse of two shares: how much of the lost ability is back, how much of the new
-    skill is still there. Of equally good strengths the highest is taken."""
+    Of equally good strengths the highest is taken. "value" is how good it is on the questions that chose it,
+    "confirmed" on the others."""
     choosing, reporting = split(questions)
     seen, table = {}, []
     for step in range(STEPS, -1, -1):
@@ -78,17 +78,25 @@ def search(set_strength, measure, questions, progress=lambda table: None):
         table.append(dict(strength=strength, chosen_on=seen[strength],
                           old=measure(reporting["lost"]), new=measure(reporting["kept"])))
         progress(table)
-    result = dict(table=table, tests={which: len(some) for which, some in reporting.items()}, strength=None, value=None)
-    (good_old, good_new), (bad_old, bad_new) = seen[0.0], seen[1.0]
-    if good_old - bad_old < LEAST_CHANGE or bad_new - good_new < LEAST_CHANGE:
+    result = dict(table=table, tests={which: len(some) for which, some in reporting.items()}, strength=None, value=None,
+                  confirmed=None)
+    values = both_kept(seen)
+    if values is None:
         return dict(result, outcome="no difference")
-
-    def value(strength):
-        old, new = seen[strength]
-        return min((old - bad_old) / (good_old - bad_old), (new - good_new) / (bad_new - good_new))
-    best = max(seen, key=lambda strength: (value(strength), strength))
+    best = max(seen, key=lambda strength: (values[strength], strength))
     set_strength(best)
-    return dict(result, outcome="done", strength=best, value=value(best))
+    others = both_kept({row["strength"]: (row["old"], row["new"]) for row in table})
+    return dict(result, outcome="done", strength=best, value=values[best], confirmed=others and others[best])
+
+
+def both_kept(seen):
+    """{strength: the worse of two shares: how much of the lost ability is back, how much of the new skill is still
+    there}, from {strength: (old ability, new skill)}. None if the two versions hardly differ: a share of what?"""
+    (good_old, good_new), (bad_old, bad_new) = seen[0.0], seen[1.0]
+    lost, learned = good_old - bad_old, bad_new - good_new
+    if lost < LEAST_CHANGE or learned < LEAST_CHANGE:
+        return None
+    return {strength: min((old - bad_old) / lost, (new - good_new) / learned) for strength, (old, new) in seen.items()}
 
 
 def load_both(spec):
@@ -104,6 +112,7 @@ def load_both(spec):
 
 
 def run(spec, command, save):
+    chat.leave_in_order()
     questions = chat.read_lines(spec["tests"], chat.check_question)
     report = dict(outcome="running", why="", written=None)
     try:
@@ -118,20 +127,29 @@ def run(spec, command, save):
         print(f"strength {row['strength']:.0%}: old ability {old:.0%}, new skill {new:.0%}", flush=True)
         save(dict(report, table=table))
     result = search(blend.set_strength, lambda some: chat.pass_rate(model, tokenizer, some), questions, progress)
+    if spec["write"] and result["outcome"] == "done":
+        def write(folder):
+            model.save_pretrained(folder)
+            tokenizer.save_pretrained(folder)
+        try:
+            chat.write_folder(spec["write"], write)
+            result["written"] = spec["write"]
+        except chat.NotSaved as exc:
+            result.update(outcome="not saved", why=str(exc))
     report.update(result)
-    save(report)
-    if spec["write"] and report["outcome"] == "done":
-        model.save_pretrained(spec["write"])
-        tokenizer.save_pretrained(spec["write"])
-        report["written"] = spec["write"]
-        save(report)
+    save(report)  # only now: nobody may read "done" while the model is not there
     return exit_code(report)
 
 
 def exit_code(report):
     if report["outcome"] == "done":
-        return DONE if report["value"] >= GOOD_VALUE else NO_REPAIR
+        return DONE if is_repair(report) else NO_REPAIR
     return {"no difference": NO_REPAIR, "running": STILL_RUNNING}.get(report["outcome"], FAILED)
+
+
+def is_repair(report):
+    """Decided by the questions that did not choose the strength: the best of eleven looks good on its own questions."""
+    return report["confirmed"] is not None and report["confirmed"] >= GOOD_VALUE
 
 
 def final(report, job):
@@ -156,15 +174,28 @@ def describe(report):
     new_range = chat.range_text(row["new"], tests["kept"])
     lines = [f"AT {best:.0%} STRENGTH: old ability {row['old']:.0%} (95% range {old_range}), "
              f"new skill {row['new']:.0%} ({new_range})."]
-    if report["value"] < GOOD_VALUE:
-        lines.append("NO REPAIR: no strength keeps both. Other training data may help (gpuq sources), or a fine-tune "
-                     "that only answers its own jobs (gpuq gate).")
+    if outcome == "not saved":
+        lines.insert(0, f"THE MODEL WAS NOT SAVED: {report['why']}. What was measured:")
+    if not is_repair(report):
+        lines.append(no_repair(report))
     lines += strengths(table, best)
     lines.append(f"Measured on {tests['lost']} + {tests['kept']} questions that did not choose the strength. Nothing "
                  "is claimed about anything they do not cover: test what matters to you, above all safety, yourself.")
     if report["written"]:
         lines.append(f"The model at {best:.0%} strength: {report['written']}")
     return lines
+
+
+def no_repair(report):
+    if report["value"] < GOOD_VALUE:
+        return ("NO REPAIR: no strength keeps both. Other training data may help (gpuq sources), or a fine-tune that "
+                "only answers its own jobs (gpuq gate).")
+    if report["confirmed"] is None:
+        why = "on them the two versions differ by less than 10 points"
+    else:
+        why = f"on them it keeps only {max(0, report['confirmed']):.0%} of one of the two"
+    return ("NO REPAIR SHOWN: this strength did well on the questions that chose it, but the others do not confirm "
+            f"it: {why}. More questions can settle it.")
 
 
 def strengths(table, best):

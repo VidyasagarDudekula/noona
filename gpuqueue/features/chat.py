@@ -13,8 +13,12 @@ A question is one line of a file:
 No torch at the top: the files are checked in the terminal, by a Python that may not have it.
 """
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import signal
+import sys
 
 from ..policy import TERMINAL
 
@@ -103,6 +107,36 @@ def new_folder(path):
     if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
         raise ValueError(f"{path} exists already and is not an empty folder; name a new one")
     return str(folder)
+
+
+class NotSaved(Exception):
+    """The work was done, but its result could not be written."""
+
+
+def job_name():
+    """Keeps the unfinished files of two jobs apart."""
+    return os.environ["GPUQ_JOB_ID"]
+
+
+def write_folder(path, write):
+    """write(folder) fills a folder next to `path`, which gets its real name once all of it is there. So `path` is
+    complete or not there at all, also if the disk is full, the job is stopped, or another job was faster."""
+    path = Path(path)
+    unfinished = path.with_name(f"{path.name}.{job_name()}.part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        unfinished.mkdir()
+        write(unfinished)
+        unfinished.rename(path)  # refused by the system if `path` has files in it by now
+    except Exception as exc:  # what a full disk raises depends on the library that writes
+        raise NotSaved(f"{path} could not be written: {exc}") from exc
+    finally:
+        shutil.rmtree(unfinished, ignore_errors=True)
+
+
+def leave_in_order():
+    """`gpuq cancel` and the time limit send SIGTERM: leave through the front door, so that temporary files go too."""
+    signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
 
 
 # ---- judging ----

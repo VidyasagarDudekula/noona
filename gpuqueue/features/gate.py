@@ -105,10 +105,10 @@ def prepare_use(args):
     folder, prompts, out = (Path(name).expanduser().resolve() for name in (args.use, args.files[0], args.out))
     adapter_folder(read_facts(folder)["adapter"])
     chat.read_lines(prompts, chat.check_prompt)
-    if out == prompts:
-        raise ValueError("--out is the file of the prompts itself")
-    if out.is_dir() or not out.parent.is_dir():
-        raise ValueError(f"--out {args.out} must be a file in a folder that exists")
+    if out.exists():  # the prompts, a part of the gate, or answers somebody still needs
+        raise ValueError(f"--out {args.out} exists already and is never overwritten; name a new file")
+    if not out.parent.is_dir():
+        raise ValueError(f"--out {args.out} must be a new file in a folder that exists")
     return dict(mode="use", gate=str(folder), prompts=str(prompts), out=str(out), new=args.new, batch=args.batch)
 
 
@@ -185,8 +185,8 @@ class Gate:
         return cls(model, tokenizer, facts, numbers)
 
     def save(self, folder):
+        """Writes the two files into a folder that exists."""
         from safetensors.torch import save_file
-        Path(folder).mkdir(parents=True, exist_ok=True)
         numbers = {name: tensor.contiguous().cpu() for name, tensor in self.numbers.items()}
         save_file(numbers, str(Path(folder, NUMBERS)))
         Path(folder, FACTS).write_text(json.dumps(self.facts, indent=2) + "\n")
@@ -377,11 +377,12 @@ def versions():
 # ---- in the job ----
 
 def run(spec, command, save):
+    chat.leave_in_order()
     report = dict(outcome="running", why="", mode=spec["mode"])
     save(report)
     try:
         report.update(run_learning(spec) if spec["mode"] == "learn" else run_use(spec, report, save))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, chat.NotSaved) as exc:
         report.update(outcome="failed", why=str(exc))
     save(report)
     return exit_code(report)
@@ -395,7 +396,10 @@ def run_learning(spec):
     names = dict(model=spec["model"], adapter=spec["adapter"], revision=revision)
     gate, tests = learn(model, tokenizer, names, approved, outside, spec["batch"],
                         say=lambda text: print(text, flush=True))
-    gate.save(spec["write"])
+    try:
+        chat.write_folder(spec["write"], gate.save)
+    except chat.NotSaved as exc:
+        return dict(outcome="not saved", why=str(exc), tests=tests, written=None)
     return dict(outcome="works" if works(tests) else "weak", tests=tests, written=spec["write"])
 
 
@@ -406,23 +410,40 @@ def works(tests):
 
 
 def run_use(spec, report, save):
-    """The answers are written while they come, to OUT.part: a job that is stopped has not worked for nothing."""
+    """The answers are written while they come, to a file of this job alone next to OUT: a job that is stopped has not
+    worked for nothing. report["out"] always names the file that has the counted answers."""
     rows = chat.read_lines(spec["prompts"], chat.check_prompt)
     gate = Gate.load(spec["gate"])
-    part = spec["out"] + ".part"
+    part = f"{spec['out']}.{chat.job_name()}.part"
     counts = {CLOSED: 0, VETO: 0, OPEN: 0}
+    file = open(part, "x", encoding="utf-8")  # x: never a file that is there already
     report.update(prompts=len(rows), counts=counts, out=part, batch=spec["batch"])
-    with open(part, "w", encoding="utf-8") as file:
-        for start in range(0, len(rows), CHUNK):
-            some = rows[start:start + CHUNK]
-            for row, result in zip(some, gate.answer([row["prompt"] for row in some], spec["new"], spec["batch"])):
-                file.write(json.dumps({**row, **result}, ensure_ascii=False) + "\n")
-                counts[result["why"]] += 1
-            file.flush()
-            print(f"{start + len(some)} of {len(rows)} prompts answered", flush=True)
-            save(report)
-    os.replace(part, spec["out"])
+    try:
+        with file:
+            for start in range(0, len(rows), CHUNK):
+                some = rows[start:start + CHUNK]
+                results = gate.answer([row["prompt"] for row in some], spec["new"], spec["batch"])
+                for row, result in zip(some, results):
+                    file.write(json.dumps({**row, **result}, ensure_ascii=False) + "\n")
+                file.flush()
+                for result in results:
+                    counts[result["why"]] += 1
+                print(f"{start + len(some)} of {len(rows)} prompts answered", flush=True)
+                save(report)
+    finally:
+        if not any(counts.values()):
+            os.unlink(part)
+    take_name(part, spec["out"])
     return dict(outcome="answered", out=spec["out"])
+
+
+def take_name(part, out):
+    """Gives a finished file its real name, unless something of that name appeared since the job was submitted."""
+    try:
+        open(out, "x").close()
+    except FileExistsError:
+        raise ValueError(f"{out} was written by somebody else in the meantime and was left as it is") from None
+    os.replace(part, out)
 
 
 # ---- the result ----
@@ -449,15 +470,18 @@ def describe(report):
                                    if "counts" in report else ".")]
     if outcome == "failed":
         lines = [f"NO RESULT: {report['why']}"]
-        if report.get("counts") and sum(report["counts"].values()):
-            lines.append(f"The {sum(report['counts'].values())} answers so far: {report['out']}")
+        finished = sum(report.get("counts", {}).values())
+        if finished:
+            lines.append(f"{finished} of {report['prompts']} answers are finished: {report['out']}")
         return lines
     return describe_use(report) if outcome == "answered" else describe_learning(report)
 
 
 def describe_learning(report):
     tests, approved = report["tests"], report["tests"]["approved"]
-    if report["outcome"] == "works":
+    if report["outcome"] == "not saved":
+        lines = [f"THE GATE WAS NOT SAVED: {report['why']}. What was measured:"]
+    elif report["outcome"] == "works":
         lines = [f"THE GATE WORKS on prompts it had not seen. Saved in {report['written']}"]
     else:
         lines = [f"WEAK GATE: it should open for at least {OPENS_ENOUGH:.0%} of the approved prompts and for at most "

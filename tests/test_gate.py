@@ -88,9 +88,10 @@ class PrepareTests(unittest.TestCase):
                               ([*self.learning(), "--out", "x"], "--out belongs to --use"),
                               (self.using()[:-2], "--use needs the prompts and a place"),
                               ([*self.using(), "--batch", "0"], "--batch"), ([*self.using(), "--new", "0"], "--new"),
-                              (self.using(self.jobs), "file of the prompts itself"),
-                              (self.using(str(self.folder)), "must be a file"),
-                              (self.using("/no/such/x"), "must be a file")):
+                              (self.using(self.jobs), "exists already"),
+                              (self.using(str(self.saved / gate.FACTS)), "exists already"),
+                              (self.using(str(self.folder)), "exists already"),
+                              (self.using("/no/such/x"), "must be a new file")):
             with self.subTest(reason):
                 self.assertIn(reason, self.message(words))
 
@@ -191,7 +192,7 @@ class TextTests(unittest.TestCase):
     def test_stopped_and_running(self):
         report = self.answered(outcome="running", out="/a.jsonl.part")
         self.assertEqual(report["exit_code"], 4)
-        self.assertIn("The 9 answers so far: /a.jsonl.part", report["text"])
+        self.assertIn("9 of 9 answers are finished: /a.jsonl.part", report["text"])
         with patch.dict(JOB, state="running"):
             report = self.answered(outcome="running")
         self.assertEqual((report["exit_code"], report["text"]), (5, "STILL RUNNING: 9 of 9 prompts answered."))
@@ -227,7 +228,11 @@ class GateTests(unittest.TestCase):
         with patch.object(gate, "in_mind", spy):
             cls.gate, cls.tests = gate.learn(cls.model, cls.tokenizer, names, cls.approved, CHAT_PROMPTS,
                                              say=lambda text: None)
+        (cls.folder / "gate").mkdir()
         cls.gate.save(cls.folder / "gate")
+        job = patch.dict(os.environ, GPUQ_JOB_ID="job7")
+        job.start()
+        cls.addClassCleanup(job.stop)
         cls.original = tiny.model()  # never had an adapter
         cls.original.load_state_dict(chat.load_model(cls.name).state_dict())
 
@@ -349,7 +354,7 @@ class GateTests(unittest.TestCase):
         expected = self.gate.answer([row["prompt"] for row in rows], 6)
         self.assertEqual([json.loads(line) for line in out.read_text().splitlines()],
                          [{**row, **result} for row, result in zip(rows, expected)])
-        self.assertFalse(Path(str(out) + ".part").exists())
+        self.assertEqual(list(self.folder.glob("*.part")), [])
 
     def test_learning_in_the_job(self):
         jobs = write_lines(self.folder / "jobs.jsonl", [dict(prompt=prompt) for prompt in self.approved] +
@@ -365,6 +370,92 @@ class GateTests(unittest.TestCase):
         self.assertTrue(report["text"].startswith("THE GATE WORKS"))
         first, second = (gate.Gate.load(self.folder / name).numbers for name in ("gate", "again"))
         self.assertTrue(all(torch.equal(first[name], second[name]) for name in first))
+
+    def use(self, name, answer, rows=5, job="job7"):
+        """An answering job whose gate answers with answer(prompts). Two prompts are answered between two savings."""
+        folder = self.folder / name
+        folder.mkdir(exist_ok=True)
+        prompts = write_lines(folder / "prompts.jsonl", [dict(prompt=f"p{i}") for i in range(rows)])
+        spec = dict(mode="use", gate="", prompts=prompts, out=str(folder / "answers.jsonl"), new=4, batch=1)
+        pretend = type("Pretend", (), dict(answer=staticmethod(lambda some, new, batch: answer(some))))
+        saved = []
+        with patch.object(gate.Gate, "load", return_value=pretend), patch.object(gate, "CHUNK", 2), \
+                patch.dict(os.environ, GPUQ_JOB_ID=job), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                code = gate.run(spec, [], lambda report: saved.append(json.loads(json.dumps(report))))
+            except (RuntimeError, SystemExit):  # the end of the job
+                code = 1
+        ended = dict(JOB, state="failed" if code else "succeeded", reason="exit code 1")
+        return folder, code, gate.final(saved[-1], ended)
+
+    @staticmethod
+    def closed(prompts):
+        return [dict(answer="x", answered_by="original", why=gate.CLOSED) for _ in prompts]
+
+    def files(self, folder):
+        return sorted(path.name for path in folder.iterdir())
+
+    def test_two_jobs_with_the_same_out(self):
+        """The second one runs while the first is at work. Each has its own file, and neither loses an answer."""
+        inner = []
+
+        def answer(prompts):
+            if not inner:
+                inner.append(None)
+                inner[0] = self.use("two", self.closed, job="job8")
+            return self.closed(prompts)
+        folder, code, report = self.use("two", answer)
+        self.assertEqual(inner[0][1], 0)
+        self.assertEqual((code, report["exit_code"], report["outcome"]), (4, 4, "failed"))
+        self.assertIn("was written by somebody else in the meantime", report["text"])
+        self.assertIn(f"5 of 5 answers are finished: {folder}/answers.jsonl.job7.part", report["text"])
+        self.assertEqual(self.files(folder), ["answers.jsonl", "answers.jsonl.job7.part", "prompts.jsonl"])
+        for name in ("answers.jsonl", "answers.jsonl.job7.part"):
+            self.assertEqual(len(chat.read_lines(folder / name)), 5)
+
+    def test_a_file_that_is_there_is_never_written_to(self):
+        (self.folder / "there").mkdir()
+        victim = self.folder / "there" / "answers.jsonl.job7.part"
+        victim.write_text("mine")
+        folder, code, report = self.use("there", self.closed)
+        self.assertEqual((code, victim.read_text()), (4, "mine"))
+        self.assertIn("NO RESULT", report["text"])
+
+    def test_a_job_that_breaks_off(self):
+        for error in (RuntimeError("out of memory"), SystemExit(143), OSError("No space left on device")):
+            for finished in (0, 2):
+                calls = []
+
+                def answer(prompts):
+                    calls.append(1)
+                    if len(calls) > finished / 2:
+                        raise error
+                    return self.closed(prompts)
+                name = f"breaks-{type(error).__name__}-{finished}"
+                with self.subTest(name):
+                    folder, code, report = self.use(name, answer)
+                    self.assertEqual(report["exit_code"], 4)
+                    part = ["answers.jsonl.job7.part"] if finished else []  # nothing in it: nothing is left behind
+                    self.assertEqual(self.files(folder), [*part, "prompts.jsonl"])
+                    self.assertEqual("2 of 5 answers are finished" in report["text"], bool(finished))
+
+    def test_a_gate_that_cannot_be_saved(self):
+        jobs = write_lines(self.folder / "jobs2.jsonl", [dict(prompt=prompt) for prompt in self.approved])
+        spec = dict(mode="learn", model=self.name, adapter=self.adapter, jobs=jobs, write=str(self.folder / "full"),
+                    batch=64)
+
+        def save(folder):
+            (folder / gate.NUMBERS).write_text("half")
+            raise RuntimeError("No space left on device")
+        broken = type("Broken", (), dict(save=staticmethod(save)))
+        saved = []
+        with patch.object(gate, "learn", return_value=(broken, self.tests)), contextlib.redirect_stdout(io.StringIO()):
+            code = gate.run(spec, [], saved.append)
+        report = gate.final(saved[-1], JOB)
+        self.assertEqual((code, report["exit_code"]), (4, 4))
+        self.assertTrue(report["text"].startswith("THE GATE WAS NOT SAVED: "))
+        self.assertIn(gate.opened(self.tests["approved"]), report["text"])
+        self.assertEqual(list(self.folder.glob("full*")), [])
 
     def test_a_job_that_cannot_start(self):
         saved = []
