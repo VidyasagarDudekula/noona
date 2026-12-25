@@ -1068,7 +1068,7 @@ class Recorder:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="blackbox", description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(prog="gpuq blackbox", description=__doc__.split("\n")[0])
     parser.add_argument("--ring", default=str(DEFAULT_RING))
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--record", action="store_true", help="sample into the ring until stopped")

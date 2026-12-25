@@ -206,6 +206,10 @@ def parse(argv):
         args = p.parse_args(words[:middle])
         args.command = words[middle + 1:]
         return p, args
+    if words[first:first + 1] == ["blackbox"]:  # has options of its own, see blackbox.main
+        args = p.parse_args(words[:first + 1])
+        args.command = words[first + 1:]
+        return p, args
     return p, p.parse_args(words)
 
 
@@ -256,8 +260,11 @@ def parser():
     p.add_argument("--after", type=int, default=0)
     p.add_argument("--follow", action="store_true")
     p.add_argument("--once-terminal", action="store_true")
-    for name in ("pause", "resume", "guide", "daemon", "install"):
+    for name in ("pause", "resume", "guide", "daemon"):
         sub.add_parser(name)
+    p = sub.add_parser("install", help="install or update gpuq for this account and start its service")
+    p.add_argument("--blackbox", action="store_true", help="also record the machine's state every second, to explain a crash later")
+    sub.add_parser("blackbox", add_help=False, help="what happened before the machine went down? gpuq blackbox --last-boot")
     p = sub.add_parser("release", help="lift safe mode and every quarantine (asks first unless --yes)")
     p.add_argument("--yes", action="store_true", help="for the owner only: do not ask; the release is recorded with who sent it")
     p = sub.add_parser("feature-run")
@@ -310,12 +317,16 @@ def main(argv=None):
             from .daemon import serve
             serve(home)
             return 0
+        if args.action == "blackbox":
+            from .blackbox import main as blackbox
+            return blackbox(["--ring", str(Path(home) / "blackbox.ring"), "--heartbeat", str(Path(home) / "heartbeat.json"),
+                             *args.command])
         if args.action == "worker":
             from .worker import run
             return run(home, args.id)
         if args.action == "install":
             from .install import install
-            install(home)
+            install(home, args.blackbox)
             return 0
         if args.action == "feature-run":
             return features.run_in_job(home, args.feature, json.loads(args.spec), args.command)

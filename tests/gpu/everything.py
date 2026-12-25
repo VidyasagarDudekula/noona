@@ -1,0 +1,194 @@
+"""Every feature once, on a real card, through the installed `gpuq` command. For a machine that has nothing else to do.
+
+  everything.py --out DIR --torch PYTHON --vllm PYTHON [--model NAME] [STEP ...]
+
+Each step plants something whose right answer is known and says PASS or FAIL. PYTHON is the interpreter of an environment
+with PyTorch and transformers, or with vLLM 0.9.2. A failed step never stops the others. DIR keeps every output."""
+import argparse
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+PROGRAMS = Path(__file__).resolve().parent / "programs"
+PORT = 8123
+STEPS = {}
+
+
+def step(function):
+    STEPS[function.__name__] = function
+    return function
+
+
+class Bench:
+    def __init__(self, options):
+        self.out, self.torch, self.vllm = Path(options.out).resolve(), options.torch, options.vllm
+        self.model, self.room = options.model, options.gpu_gb
+        self.lines = []
+
+    def gpuq(self, *words, log=None, timeout=1500):
+        """Runs gpuq like a person would. Returns (exit status, output, messages)."""
+        done = subprocess.run(["gpuq", *map(str, words)], capture_output=True, text=True, timeout=timeout,
+                              env=dict(os.environ, GPUQ_SESSION="everything"))
+        if log:
+            (self.out / log).write_text(f"$ gpuq {' '.join(map(str, words))}\n{done.stdout}\n--- stderr\n{done.stderr}\n--- exit {done.returncode}\n")
+        return done.returncode, done.stdout, done.stderr
+
+    def gpu(self, gb=None):
+        return ["--gpu-share", "100", "--gpu-gb", gb or self.room, "--gb", "10"]
+
+    def say(self, good, name, what):
+        line = f"{'PASS' if good else 'FAIL'} {name}: {what}"
+        self.lines.append(line)
+        print(line, flush=True)
+
+
+def job_id(messages):
+    return re.search(r"submitted (\w+)", messages).group(1)
+
+
+@step
+def duel(b):
+    """The slow and the quick way through the same attention: the quick one has to win."""
+    way = lambda name: [b.torch, PROGRAMS / "attention.py", name]
+    code, out, _ = b.gpuq("duel", *b.gpu(3), "--isolation", "gpu", "--metric", r" ms=(\S+)", "--lower", "--must-match", r"sum=(\S+)",
+                          "--", *way("plain"), "--", *way("flash"), log="duel.txt")
+    b.say(code == 0 and "B IS BETTER" in out, "duel", next((x for x in out.splitlines() if "BETTER" in x or "NO " in x), f"exit {code}"))
+
+
+@step
+def eyetest(b):
+    for kind in ("clean", "leaky"):
+        code, _, messages = b.gpuq("run", *b.gpu(3), "--eyetest", "--", b.torch, PROGRAMS / "look.py", kind, log=f"eyetest-{kind}.txt")
+        report = b.gpuq("report", job_id(messages), log=f"eyetest-{kind}-report.txt")[1]
+        b.say(code == 0 and ("sees the future" in report) == (kind == "leaky") and "What " in report, f"eyetest, {kind} model",
+              next((x for x in report.splitlines() if "future" in x), "nothing about later words")[:150])
+
+
+@step
+def insights(b):
+    code, _, messages = b.gpuq("run", *b.gpu(), "--insights", "--", b.torch, PROGRAMS / "notes.py", b.model, log="insights.txt")
+    found = b.gpuq("report", job_id(messages), "--json", log="insights-report.json")[1]
+    kinds = sorted(json.loads(found)["insights"]) if found.startswith("{") else []
+    b.say(code == 0 and len(kinds) >= 4, "insights", f"{len(kinds)} findings: {', '.join(kinds)}")
+
+
+@step
+def receipts(b):
+    """A web server under load; one customer is told a wrong price. Later: every answer again, and who is to blame."""
+    submitted = b.gpuq("submit", *b.gpu(), "--max-min", "30", "--receipts", "--name", "shop-server", "--", b.vllm, "-m",
+                       "vllm.entrypoints.cli.main", "serve", b.model, "--port", PORT, "--max-model-len", "4096",
+                       "--max-num-seqs", "64", "--gpu-memory-utilization", b.share)[1].strip()
+    try:
+        wait_for_server(b, submitted)
+        said = subprocess.run([b.vllm, PROGRAMS / "shop.py", f"http://localhost:{PORT}", b.model, b.out / "shop.json"],
+                              capture_output=True, text=True, timeout=400)
+        (b.out / "shop.txt").write_text(said.stdout + said.stderr)
+    finally:
+        time.sleep(1)
+        b.gpuq("cancel", submitted)
+        b.gpuq("wait", submitted)
+        b.gpuq("logs", submitted, log="server.txt")
+    answers = json.loads((b.out / "shop.json").read_text())
+    told = answers[17]
+    b.say("67" in told["text"], "the trap", f"person 17 was told: {told['text']!r}")
+    report = b.gpuq("report", submitted, log="receipts-report.txt")[1]
+    kept = b.gpuq("report", submitted, "--json")[1]
+    (b.out / "receipts-report.json").write_text(kept)
+    b.say(bool(report), "receipts", " | ".join(report.splitlines()[:2])[:200])
+    code, out, _ = b.gpuq("replay", submitted, "--odds", b.out / "odds.jsonl", log="replay.txt")
+    b.say(code == 0, "replay, all answers", " ".join(out.split()[-40:])[-300:])
+    code, out, _ = b.gpuq("why", submitted, told["id"], "--good", r"\b48\b", log="why.txt")
+    b.say(code == 0 and "Correction: the kettle costs 67" in out, "why", " ".join(out.split()[-45:])[-300:])
+    (b.out / "server-job").write_text(submitted)
+
+
+def wait_for_server(b, job):
+    for _ in range(300):
+        try:
+            urllib.request.urlopen(f"http://localhost:{PORT}/health", timeout=2)
+            return
+        except OSError:
+            state = json.loads(b.gpuq("explain", job)[1])["state"]
+            if state in ("failed", "lost", "cancelled", "skipped"):
+                raise RuntimeError(f"the server did not start ({state}); see server.txt") from None
+            time.sleep(1)
+    raise RuntimeError("the server did not answer in 5 minutes")
+
+
+@step
+def try_model(b):
+    code, out, _ = b.gpuq("replay", *b.gpu(), "--try", b.model, "--engine", '{"max_model_len": 4096}', log="try.txt")
+    b.say(code == 0, "replay --try", " ".join(out.split()[-25:]))
+
+
+@step
+def check(b):
+    """The same training four times: right, and with three planted faults."""
+    rows = b.out / "rows.jsonl"
+    rows.write_text("".join(json.dumps(dict(messages=[
+        dict(role="user", content=f"What is {i} plus {i * 3 % 17}?"),
+        dict(role="assistant", content=f"The sum of {i} and {i * 3 % 17} is {i + i * 3 % 17}.")])) + "\n" for i in range(40)))
+    job = b.out / "job.json"
+    job.write_text(json.dumps(dict(model=b.small, rows=str(rows), train_on="answers", max_length=256, trainable="all", lr=1e-5,
+                                   schedule="linear", warmup=1, steps=4, accumulate=1, weight_decay=0.01)))
+    wanted = dict(none="", shifted="shifted", prompt="prompt", frozen="never move")
+    for fault, word in wanted.items():
+        code, out, _ = b.gpuq("check", *b.gpu(9), job, "--python", b.torch, "--", PROGRAMS / "train.py", job, fault, log=f"check-{fault}.txt")
+        good = (code == 0) if fault == "none" else (code == 3 and word in out)
+        b.say(good, f"check, fault: {fault}", next((x.strip() for x in out.splitlines() if word and word in x), f"exit {code}")[:200])
+
+
+@step
+def sources(b):
+    rows = b.out / "sources.jsonl"
+    rows.write_text("".join(json.dumps(dict(source=name, text=f"{name} {i}")) + "\n" for name in ("sums", "poems", "chat") for i in range(60)))
+    code, out, _ = b.gpuq("sources", "--cpu-only", "--gb", 2, rows, "--by", "source", "--", b.torch, PROGRAMS / "sources.py", log="sources.txt")
+    b.say(code == 0 and "sums" in out, "sources", " ".join(out.split())[-250:])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--out", required=True)
+    p.add_argument("--torch", required=True)
+    p.add_argument("--vllm", required=True)
+    p.add_argument("--model", default="Qwen/Qwen2.5-3B-Instruct")
+    p.add_argument("--small", default="Qwen/Qwen2.5-0.5B-Instruct", help="the model of the training check")
+    p.add_argument("--gpu-gb", type=float, default=10)
+    p.add_argument("--share", type=float, default=0.6, help="vLLM's --gpu-memory-utilization, to go with --gpu-gb")
+    p.add_argument("steps", nargs="*", metavar="STEP", help=", ".join(STEPS))
+    options = p.parse_args()
+    if set(options.steps) - set(STEPS):
+        p.error(f"steps are {', '.join(STEPS)}")
+    b = Bench(options)
+    b.small, b.share = options.small, options.share
+    b.out.mkdir(parents=True, exist_ok=True)
+    began = time.time()
+
+    def run(name):
+        start = time.time()
+        try:
+            STEPS[name](b)
+        except Exception as exc:
+            b.say(False, name, f"{type(exc).__name__}: {exc}")
+        print(f"     {name}: {time.time() - start:.0f} s", flush=True)
+
+    # All at once: they wait for each other in the queue, which is what it is for. Only the duel wants to be alone.
+    steps = options.steps or list(STEPS)
+    with concurrent.futures.ThreadPoolExecutor(8) as people:
+        list(people.map(run, [name for name in steps if name != "duel"]))
+    if "duel" in steps:
+        run("duel")
+    failed = sum(line.startswith("FAIL") for line in b.lines)
+    (b.out / "summary.txt").write_text("\n".join(b.lines) + "\n")
+    print(f"{len(b.lines) - failed} of {len(b.lines)} passed in {time.time() - began:.0f} s")
+    return int(failed > 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
