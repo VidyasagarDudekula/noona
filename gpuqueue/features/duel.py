@@ -23,8 +23,7 @@ import sys
 import threading
 import time
 
-from .backend import atomic_json
-from .policy import TERMINAL
+from ..policy import TERMINAL
 
 ODDS = 20            # evidence needed for a verdict: wrong in at most 1 of 20 duels between equals
 TAIL_BYTES = 1 << 20  # of a run's output, the last part that is searched for the number and shown on a failure
@@ -80,6 +79,36 @@ def percent(gain):
     """How much faster: "3.1%", and "8.1 times" where a percentage would be hard to read."""
     factor = math.exp(abs(gain))
     return f"{factor:.1f} times" if factor >= 2 else f"{100 * (factor - 1):.1f}%"
+
+
+HELP = "is B really faster than A? Runs both in random order until that is settled"
+NEEDS = ()
+COMMAND = "COMMAND_A -- COMMAND_B"
+DEFAULTS = dict(isolation="host", max_min=60)
+
+
+def arguments(p):
+    p.add_argument("--metric", metavar="PATTERN",
+                   help="judge a number the programs print, e.g. 'tok/s: ([0-9.]+)', from the last line that fits; "
+                        "higher is better unless --lower (default: how long a run takes)")
+    p.add_argument("--lower", action="store_true", help="with --metric: a lower number is better")
+    p.add_argument("--must-match", metavar="PATTERN",
+                   help="no verdict unless every run prints the same text here, e.g. 'loss=(\\S+)'")
+    p.add_argument("--same-within", type=float, default=0.0, metavar="PERCENT",
+                   help="also stop when any difference is proven smaller than this")
+    p.add_argument("--max-pairs", type=int, default=100)
+    p.add_argument("--warmup", type=int, default=1, help="pairs run first and not counted (default 1)")
+    p.add_argument("--seed", type=int, help="replay the order of an earlier duel")
+
+
+def prepare(args, find):
+    if args.isolation == "shared" and not args.exclusive:
+        raise ValueError("a duel measures time, so it needs --isolation host (the default) or gpu")
+    split_commands(args.command)
+    spec = dict(metric=args.metric, lower=args.lower, must_match=args.must_match, same_within=args.same_within / 100,
+                max_pairs=args.max_pairs, warmup=args.warmup, seed=args.seed, max_seconds=args.max_min * 60, cpus=args.cpus)
+    check_spec(spec)
+    return spec
 
 
 def split_commands(words):
@@ -220,8 +249,8 @@ def fast_cpus(allowed, wanted, system="/sys/devices/system/cpu"):
 class Runner:
     """disturbed() and confirm() say what spoiled the measurement so far, or None. confirm() may take a few seconds: it
     makes sure that the queue has looked at the machine since the last run, and is asked once, before a verdict."""
-    def __init__(self, spec, path, disturbed=lambda: None, confirm=None, execute=execute, clock=time.monotonic, say=print):
-        self.spec, self.path, self.disturbed = spec, Path(path), disturbed
+    def __init__(self, spec, save, disturbed=lambda: None, confirm=None, execute=execute, clock=time.monotonic, say=print):
+        self.spec, self.save, self.disturbed = spec, save, disturbed
         self.confirm = confirm or disturbed
         self.execute, self.clock, self.say = execute, clock, say
         self.seed = secrets.randbits(64) if spec.get("seed") is None else spec["seed"]
@@ -262,7 +291,7 @@ class Runner:
         if outcome != "running" and outcome != "settled":
             result["verdict"] = None
         result.update(outcome=outcome, why=why, seed=self.seed, spec=self.spec, mean=mean, runs=self.pairs)
-        atomic_json(self.path, result)
+        self.save(result)
         return result
 
     def run(self):
@@ -374,10 +403,10 @@ def describe(report):
 CONFIRM_SECONDS = 20.0
 
 
-def run_in_job(home, text, words):
-    """The command of a duel's job (gpuq duel-run): the queue has reserved the machine around it."""
-    from .cli import rpc
-    identifier = os.environ["GPUQ_JOB_ID"]
+def run(spec, command, save):
+    """The queue has reserved the machine around this job."""
+    from ..cli import rpc
+    home, identifier = os.environ["GPUQ_HOME"], os.environ["GPUQ_JOB_ID"]
     sys.stdout.reconfigure(errors="replace")
 
     def disturbed():
@@ -406,14 +435,11 @@ def run_in_job(home, text, words):
             time.sleep(0.2)
         return "the queue took no new reading of the machine after the last run"
 
-    a, b = split_commands(words)
-    path, spec = Path(home) / "jobs" / identifier / "duel.json", dict(json.loads(text), A=a, B=b)
+    a, b = split_commands(command)
+    spec = dict(spec, A=a, B=b)
     fast = fast_cpus(os.sched_getaffinity(0), spec["cpus"] or 4)  # not given: the queue decides, 4 at most
     if fast:
         os.sched_setaffinity(0, fast)  # both commands inherit it
         spec["only_cpus"] = sorted(fast)
         print(f"This machine has fast and slow CPU cores: both commands run on the {len(fast)} fast ones only.", flush=True)
-    code = Runner(spec, path, disturbed, confirm).run()
-    # The verdict itself is not printed here: the job's receipt, which can still overrule it, comes after the job.
-    print(f"\nThe duel has ended. Its result: gpuq duel --result {identifier}", flush=True)
-    return code
+    return Runner(spec, save, disturbed, confirm).run()

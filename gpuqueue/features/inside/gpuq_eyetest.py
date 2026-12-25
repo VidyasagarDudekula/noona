@@ -18,6 +18,7 @@ import json
 import os
 import sys
 
+FILE = "eyetest.jsonl"  # in the job's folder: one line per model that was looked at
 ROWS, MODELS, TRIES, TRAINING_CALL = 4, 2, 3, 10
 LARGEST_COPY = 2 ** 31  # bytes of a model that is copied to settle a doubt
 
@@ -416,6 +417,15 @@ def install(torch):
     atexit.register(goodbye)
 
 
+def read(path):
+    with open(path) as stream:
+        return [json.loads(line) for line in stream]
+
+
+def tell(reports):
+    return [line for report in reports for line in show(report)]
+
+
 def examine(torch, model, args, kwargs):
     try:
         report = look(torch, model, args, kwargs)
@@ -429,7 +439,7 @@ def examine(torch, model, args, kwargs):
         print("\n".join("[eyetest] " + line for line in text), file=sys.stderr, flush=True)
         folder = os.path.join(os.environ.get("GPUQ_HOME", ""), "jobs", os.environ.get("GPUQ_JOB_ID", "-"))
         if os.path.isdir(folder):
-            with open(os.path.join(folder, "eyetest.jsonl"), "a") as stream:
+            with open(os.path.join(folder, FILE), "a") as stream:
                 stream.write(json.dumps(report) + "\n")
     except (OSError, UnicodeError):
         pass

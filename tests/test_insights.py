@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gpuqueue" / "eyes"))
-import gpuq_llm as insights
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gpuqueue" / "features" / "inside"))
+import gpuq_insights as insights
 try:
     import torch
     torch.set_num_threads(2)

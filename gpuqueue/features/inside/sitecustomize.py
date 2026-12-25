@@ -1,4 +1,4 @@
-"""On PYTHONPATH only for jobs started with gpuq run --eyetest or --insights (GPUQ_LOOK says which). Hands over to the user's
+"""On PYTHONPATH only for jobs started with gpuq run --eyetest, --insights or --receipts (GPUQ_LOOK says which). Hands over to the user's
 own sitecustomize, if any, and sets up at the moment the program itself imports the library. Other programs are left alone."""
 import importlib.util
 import os
@@ -14,8 +14,13 @@ def eyetest(torch):
 
 def insights(generation):
     import torch
-    import gpuq_llm
-    gpuq_llm.install(torch, generation)
+    import gpuq_insights
+    gpuq_insights.install(torch, generation)
+
+
+def receipts(runner):
+    import gpuq_receipts
+    gpuq_receipts.install(runner)
 
 
 class After:
@@ -45,9 +50,9 @@ class After:
         return spec
 
 
-wanted = os.environ.get("GPUQ_LOOK", "eyetest").split(",")
-sys.meta_path.insert(0, After({name: step for name, step in (("torch", eyetest), ("transformers.generation.utils", insights))
-                               if step.__name__ in wanted}))
+STEPS = dict(eyetest=("torch", eyetest), insights=("transformers.generation.utils", insights),
+             receipts=("vllm.v1.worker.gpu_model_runner", receipts))
+sys.meta_path.insert(0, After(dict(STEPS[look] for look in os.environ.get("GPUQ_LOOK", "eyetest").split(",") if look in STEPS)))
 for folder in [p for p in sys.path if os.path.abspath(p or ".") != HERE]:
     if os.path.isfile(os.path.join(folder, "sitecustomize.py")):
         spec = importlib.util.spec_from_file_location("sitecustomize", os.path.join(folder, "sitecustomize.py"))

@@ -11,6 +11,7 @@ import os
 import sys
 import time
 
+FILE = "insights.json"  # in the job's folder
 PLAIN = {"input_ids", "inputs", "attention_mask", "max_new_tokens", "max_length", "do_sample", "pad_token_id", "eos_token_id", "use_cache",
          "streamer", "synced_gpus", "tokenizer", "temperature", "top_p", "top_k"}
 CHANGES_THE_CHOICE = dict(num_beams=1, no_repeat_ngram_size=0, min_length=0, min_new_tokens=0, guidance_scale=1.0, penalty_alpha=0.0)
@@ -513,6 +514,11 @@ def examine(torch, model, tokenizer, records, seconds=None):
     return found
 
 
+def read(path):
+    with open(path) as stream:
+        return json.load(stream)
+
+
 def tell(found):
     """The findings in plain words, the largest promise first."""
     lines, f = [], {k: v for k, v in found.items() if v and "error" not in v}
@@ -587,7 +593,7 @@ def install(torch, generation):
         print("\n".join("[insights] " + t for t in text), file=sys.stderr, flush=True)
         folder = os.path.join(os.environ.get("GPUQ_HOME", ""), "jobs", os.environ.get("GPUQ_JOB_ID", "-"))
         if os.path.isdir(folder):
-            with open(os.path.join(folder, "insights.json"), "w") as stream:
+            with open(os.path.join(folder, FILE), "w") as stream:
                 json.dump(found, stream)
         generation.GenerationMixin.generate = original
 

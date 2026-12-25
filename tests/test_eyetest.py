@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
-EYES = Path(__file__).resolve().parents[1] / "gpuqueue" / "eyes"
-sys.path.insert(0, str(EYES))
+INSIDE = Path(__file__).resolve().parents[1] / "gpuqueue" / "features" / "inside"
+sys.path.insert(0, str(INSIDE))
 try:
     import torch
     from torch import nn
@@ -215,8 +215,8 @@ print(float(sum(v.double().sum() for v in model.state_dict().values())).hex(), t
 @unittest.skipUnless(torch, "needs PyTorch")
 class HookTests(unittest.TestCase):
     def run_program(self, code, *args, eyes=True, extra=""):
-        root = str(EYES.parents[1])
-        path = os.pathsep.join(([str(EYES)] if eyes else []) + ([extra] if extra else []) + [root])
+        root = str(INSIDE.parents[2])
+        path = os.pathsep.join(([str(INSIDE)] if eyes else []) + ([extra] if extra else []) + [root])
         return subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True, cwd=root, timeout=100,
                               env=dict(os.environ, PYTHONPATH=path, CUDA_VISIBLE_DEVICES=""))
 

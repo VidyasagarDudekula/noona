@@ -15,7 +15,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gpuqueue import cli, daemon, duel
+from gpuqueue import cli, daemon
+from gpuqueue.features import duel
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -89,15 +90,14 @@ class RunnerTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "duel.json"
-        # Thousands of made-up pairs: without the file after each pair, only the last. CommandLineTests keeps the real one.
-        plain = patch.object(duel, "atomic_json", lambda path, data: data["outcome"] == "running" or
-                             Path(path).write_text(json.dumps(data)))
-        plain.start()
-        self.addCleanup(plain.stop)
+
+    def save(self, report):
+        if report["outcome"] != "running":  # thousands of made-up pairs: only the last file counts
+            self.path.write_text(json.dumps(report))
 
     def play(self, run, **changes):
         kept = {k: changes.pop(k) for k in ("disturbed", "confirm", "clock") if k in changes}
-        code = duel.Runner(spec(**changes), self.path, execute=run, say=lambda *a, **k: None, **kept).run()
+        code = duel.Runner(spec(**changes), self.save, execute=run, say=lambda *a, **k: None, **kept).run()
         return code, json.loads(self.path.read_text())
 
     def test_finds_a_planted_speedup_under_drift_and_says_how_much(self):
@@ -342,10 +342,15 @@ class WholePathTests(unittest.TestCase):
                                "--gb", "1", *options, *words], capture_output=True, text=True, timeout=60)
         return done.returncode, json.loads(done.stdout) if "--json" in options and done.stdout else done.stdout + done.stderr
 
+    def report(self, identifier):
+        done = subprocess.run([sys.executable, str(ROOT / "gpuq.py"), "--home", self.home, "report", identifier],
+                              capture_output=True, text=True, timeout=60)
+        return done.returncode, done.stdout + done.stderr
+
     def test_planted_speedup(self):
         code, report = self.duel("--", "sleep", "0.12", "--", "sleep", "0.03")
         self.assertEqual((code, report["verdict"], report["pairs"]), (0, "B", 7))
-        code, text = self.duel("--result", report["job"], options=())
+        code, text = self.report(report["job"])
         self.assertEqual(code, 0)
         self.assertIn("B IS FASTER", text)
 
@@ -398,7 +403,7 @@ class WholePathTests(unittest.TestCase):
         plain = subprocess.run([*gpuq, "run", "--cpu-only", "--gb", "1", "--", "true"], capture_output=True, text=True, timeout=60)
         none = subprocess.run([*gpuq, "report", plain.stderr.split("id=")[1].split()[0]], capture_output=True, text=True, timeout=30)
         self.assertNotEqual(none.returncode, 0)
-        self.assertIn("no findings", none.stderr)
+        self.assertIn("nothing found", none.stderr)
 
     def test_long_and_odd_arguments(self):
         code, report = self.duel("--max-pairs", "1", "--", "true", "x" * 100000, "--", "true", "y" * 100000, "\udcff")
