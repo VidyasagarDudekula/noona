@@ -605,6 +605,13 @@ class ScriptTests(Folder):
         self.assertIn("Note: the weight of the words could not be measured, so it is not judged.", report["text"])
         self.assertNotIn("away from what the released model", report["text"])
 
+    def test_an_older_pytorch(self):
+        """Up to 2.5 a hook of all modules is not told about arguments given by name."""
+        with patch.object(check_watch, "KNOWS_NAMED_ARGUMENTS", False):
+            self.assertEqual(self.kinds(self.check("left")), [])
+            self.assertEqual(self.kinds(self.check("left, by keyword")), [])
+            self.assertEqual(self.kinds(self.check("same word")), ["labels shifted"])
+
     def test_a_fault_of_the_watcher_does_not_reach_the_script(self):
         for name in ("find_places", "read_score_gradient", "squared_size"):  # forward, backward, optimizer
             with self.subTest(name=name), patch.object(check_watch, name, side_effect=IndexError("tuple\nindex")):

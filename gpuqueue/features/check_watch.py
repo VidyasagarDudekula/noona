@@ -9,6 +9,7 @@ Two rules for everything in here that runs inside the script: a mistake of the w
 (see Watch._guarded), and a full copy of scores or gradients is never made (see PIECE).
 """
 from collections import Counter
+import inspect
 import os
 import traceback
 import weakref
@@ -22,6 +23,7 @@ MIN_VOCABULARY = 1000  # a smaller embedding is taken for something else than wo
 KNOWN_WORD = 0.98      # a word the model is so sure of has hardly any gradient: its weight cannot be measured
 CERTAIN_WORD = 0.9999  # here 1 - p is mostly rounding, so the weight is not even worked out
 SAME_DIRECTION = 0.95  # cosine from which a gradient on the hidden state counts as pointing to one word
+KNOWS_NAMED_ARGUMENTS = "with_kwargs" in inspect.signature(register_module_forward_hook).parameters
 PIECE = 2 ** 24        # numbers worked on at once: 64 MiB in float32, some hundred MB with all that is made of them
 
 # Where the gradient of a Forward was read, the best first.
@@ -72,13 +74,27 @@ class Watch:
         self._backward_began = False  # since the last optimizer step
         self._vocabulary = None
         self._hooks = [register_module_forward_pre_hook(self._guarded(self._before_module)),
-                       register_module_forward_hook(self._guarded(self._after_module), with_kwargs=True),
+                       self._hook_after_modules(),
                        register_optimizer_step_pre_hook(self._guarded(self._before_step)),
                        register_optimizer_step_post_hook(self._guarded(self._after_step))]
 
     def close(self):
         for hook in self._hooks:
             hook.remove()
+
+    def _hook_after_modules(self):
+        """Has _after_module called after every module, with the arguments that were given by name."""
+        after = self._guarded(self._after_module)
+        if KNOWS_NAMED_ARGUMENTS:
+            return register_module_forward_hook(after, with_kwargs=True)
+
+        # Older versions of PyTorch only tell a hook of one module about those. So each module gets one for each call.
+        def before(module, args):
+            def once(*seen):
+                hook.remove()
+                after(*seen)
+            hook = module.register_forward_hook(once, with_kwargs=True)
+        return register_module_forward_pre_hook(self._guarded(before))
 
     def _guarded(self, hook):
         """The hook as the script gets to see it: it never raises and never changes anything. After a fault nothing is
