@@ -194,6 +194,10 @@ cooperative resource management, not an untrusted-code sandbox.
   represented by memory cgroups. Honest peak estimates and the RAM reserve still
   matter; GPU percentages and memory bandwidth are not hardware-enforced.
 
+## On a DGX Spark
+
+What was run on a real GB10, what it found and what is still untested: [docs/gb10.md](docs/gb10.md).
+
 ## How it is built
 
 ```

@@ -17,6 +17,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_duel
+os.environ["CUDA_VISIBLE_DEVICES"] = ""  # these tests compare with CPU numbers, also on a machine with a card
+
 from gpuqueue.features.inside import gpuq_receipts as receipts
 try:
     import torch

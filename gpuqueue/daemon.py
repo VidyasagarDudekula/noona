@@ -18,7 +18,7 @@ import uuid
 from . import limits as limits_module
 from .backend import GIB, Systemd, Telemetry, atomic_json, dropin_affinity, sync_directory
 from .policy import ACTIVE, CONTEXT_GB, DEFAULTS, TERMINAL, choose, fits, memory_fits, rank, tighten_only, unmanaged_available, validate
-from .policy import gpu_left, gpu_loading, gpu_memory_fits, gpu_memory_gb, host_defaults, job_cpu_list, job_to_stop, undeclared_gpu
+from .policy import OVER_GB, OVER_PART, gpu_left, gpu_loading, gpu_memory_fits, gpu_memory_gb, host_defaults, job_cpu_list, job_to_stop, shared_job_to_stop, undeclared_gpu
 from .store import Store
 
 # Telemetry (nvidia-smi) never runs under the scheduler lock. One sampler thread makes the
@@ -703,14 +703,38 @@ class Scheduler:
                         "next time (PyTorch's own numbers leave out the 0.3-0.6 GiB of the CUDA context).")
                 self.store.update(job, "flagged", flags=(job.get("flags") or []) + [note])
 
+    def shared_gpu_use(self, active):
+        """GPU memory is host RAM: {job id: GiB its processes hold}, or None when some process does not say (then
+        nothing is concluded). Flags a job that holds more than it declared. The numbers are for stopping and flagging
+        only: admission keeps counting declarations and what the host has left."""
+        owners, memory = self.sample.get("gpu_pids") or {}, self.sample.get("gpu_pid_gb") or {}
+        if not self.sample["gpu_ok"] or any(memory.get(pid) is None for pid in owners):
+            return None
+        seen = {}
+        for job in active:
+            group = job.get("cgroup")
+            seen[job["id"]] = sum(memory[pid] for pid, owner in owners.items()
+                                  if group and (owner == group or owner.startswith(group + "/")))
+            declared = gpu_memory_gb(job)
+            if (job["gpu"] and seen[job["id"]] > declared + max(OVER_GB, OVER_PART * declared)
+                    and not any(f.startswith("GPU memory over") for f in job.get("flags") or [])):
+                note = (f"GPU memory over the declared {declared:g} GiB: {seen[job['id']]:.1f} GiB seen. Declare more "
+                        "with --gpu-gb next time.")
+                self.store.update(job, "flagged", flags=(job.get("flags") or []) + [note])
+        return seen
+
     def stop_memory_taker(self, active):
         """policy.job_to_stop, on readings that account for every process. config stop_over_gpu=0: only flag it.
         Two GPU calls make one reading, and a job that grows between them looks short of what it already has: so only
         a job found on two readings in a row is stopped."""
         if self.sample_mono == self.taker_seen[1]:  # still the same reading
             return
-        found = None
-        if (self.separate_memory and self.config["stop_over_gpu"] and self.sample["gpu_ok"]
+        found = seen = None
+        if not self.separate_memory:
+            seen = self.shared_gpu_use(active)
+            if seen is not None and self.config["stop_over_gpu"]:
+                found = shared_job_to_stop(active, seen, self.sample["available_gb"], self.config["reserve_gb"])
+        elif (self.config["stop_over_gpu"] and self.sample["gpu_ok"]
                 and self.sample.get("gpu_memory_complete", True)):
             memory = self.sample.get("gpu_pid_gb") or {}
             outside = sum(memory.get(pid) or 0 for pid in self.sample["external_pids"])  # programs not run by gpuq
@@ -721,10 +745,18 @@ class Scheduler:
         job, missing = found
         if (self.home / "jobs" / job["id"] / "result.json").exists():  # it has just ended by itself
             return
-        most, declared = max(job["gpu_seen_gb"], job.get("gpu_peak_gb") or 0), gpu_memory_gb(job)
-        ask = min(math.ceil(most + 0.5), math.floor(10 * self.gpu_room()) / 10)
-        why = (f"stopped by gpuq: it held {job['gpu_seen_gb']:.1f} GiB of GPU memory but declared {declared:g}, and other "
-               f"running jobs were {missing:.1f} GiB short of what they declared. Submit it again with "
+        declared = gpu_memory_gb(job)
+        if seen is None:
+            held, most = job["gpu_seen_gb"], max(job["gpu_seen_gb"], job.get("gpu_peak_gb") or 0)
+            room, short = self.gpu_room(), f"other running jobs were {missing:.1f} GiB short of what they declared"
+        else:
+            held = most = seen[job["id"]]
+            room = self.limits["limits"]["max_job_gpu_gb"] or self.capacity["gb"]
+            short = (f"the machine was {missing:.1f} GiB short of what other running jobs declared plus the "
+                     f"{self.config['reserve_gb']:g} GiB kept free")
+        ask = min(math.ceil(most + 0.5), math.floor(10 * room) / 10)
+        why = (f"stopped by gpuq: it held {held:.1f} GiB of GPU memory but declared {declared:g}, and {short}. "
+               "Submit it again with "
                + ("" if job["gpu"] else "--gpu-share N ") + f"--gpu-gb {ask:g}")
         print(f"job {job['id']} {why}", flush=True)
         self.store.update(job, "stopping", state="stopping", reason=why, stop_reason=why)

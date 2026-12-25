@@ -271,16 +271,20 @@ class Computer:
     def step(self, rows):
         """rows: [(name, words, how many of them are in the cache, how many are new, blocks of the cache)]"""
         from vllm.v1.core.sched.output import CachedRequestData, NewRequestData, SchedulerOutput
-        requests = [NewRequestData(req_id=name, prompt_token_ids=words, mm_inputs=[], mm_hashes=[], mm_positions=[],
-                                   sampling_params=self.greedy, pooling_params=None, block_ids=(list(blocks),),
-                                   num_computed_tokens=before, lora_request=None)
+        # Both classes renamed their multimodal fields between 0.9 and 0.11. Nothing multimodal is replayed: all empty.
+        mm = dict(mm_features=[]) if "mm_features" in NewRequestData.__dataclass_fields__ else \
+            dict(mm_inputs=[], mm_hashes=[], mm_positions=[])
+        freed = "free_encoder_mm_hashes" if "free_encoder_mm_hashes" in SchedulerOutput.__dataclass_fields__ \
+            else "free_encoder_input_ids"
+        requests = [NewRequestData(req_id=name, prompt_token_ids=words, sampling_params=self.greedy, pooling_params=None,
+                                   block_ids=(list(blocks),), num_computed_tokens=before, lora_request=None, **mm)
                     for name, words, before, _, blocks in rows]
         new = {name: count for name, _, _, count, _ in rows}
         self.runner.execute_model(SchedulerOutput(
             scheduled_new_reqs=requests, scheduled_cached_reqs=CachedRequestData.make_empty(), num_scheduled_tokens=new,
             total_num_scheduled_tokens=sum(new.values()), scheduled_spec_decode_tokens={}, scheduled_encoder_inputs={},
-            num_common_prefix_blocks=[0], finished_req_ids=self.finished, free_encoder_input_ids=[],
-            structured_output_request_ids={}, grammar_bitmask=None))
+            num_common_prefix_blocks=[0], finished_req_ids=self.finished, structured_output_request_ids={},
+            grammar_bitmask=None, **{freed: []}))
         self.finished = set(new)
 
     def compare(self, note, odds=None):

@@ -295,6 +295,25 @@ def job_to_stop(active, usable_gb, unlisted_gb):
     return (worst, promised - free) if promised > free + 0.25 else None
 
 
+def shared_job_to_stop(active, seen, available_gb, reserve_gb):
+    """job_to_stop() where GPU memory is host RAM (DGX Spark): (job, GiB short) if a job holds more GPU memory than it
+    declared and what the other jobs declared and have not taken yet, plus the reserve, is no longer available. seen:
+    {job id: GiB its processes hold}. No cgroup limit covers this memory, so nothing else would stop the job, and the
+    next one to allocate fails, or the machine runs out. Never a job inside its declaration."""
+    if any(undeclared_gpu(j) for j in active):
+        return None
+    staying = [j for j in active if j["state"] != "stopping" and not j.get("ending")]
+    over = {j["id"]: seen.get(j["id"], 0) - gpu_memory_gb(j) for j in staying}
+    takers = [j for j in staying if over[j["id"]] > max(OVER_GB, OVER_PART * gpu_memory_gb(j))]
+    if not takers:
+        return None
+    worst = max(takers, key=lambda j: over[j["id"]])
+    coming = sum(seen.get(j["id"], 0) for j in active if j not in staying and not j.get("stuck"))
+    owed = sum(max(0, gpu_memory_gb(j) - seen.get(j["id"], 0)) for j in staying if j is not worst)
+    short = owed + reserve_gb - available_gb - coming
+    return (worst, short) if short > 0 else None
+
+
 def memory_fits(job, active, available_gb, reserve_gb, separate_memory=False):
     # Free RAM alone is unsafe: admitted processes may not have allocated yet. A job's CPU memory
     # is outstanding until its cgroup shows it as non-reclaimable (N1: page cache in a job's cgroup

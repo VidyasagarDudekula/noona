@@ -185,25 +185,31 @@ class Telemetry:
         sample = dict(gpu_ok=False, external_pids=[], gpu_util=None)
         try:
             gpu = command(["nvidia-smi", "--query-gpu=uuid,utilization.gpu", "--format=csv,noheader,nounits"], timeout=5)
-            processes = command(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"], timeout=5)
+            processes = command(["nvidia-smi", "--query-compute-apps=pid,used_memory",
+                                 "--format=csv,noheader,nounits"], timeout=5)
             if gpu.returncode or processes.returncode:
                 raise ValueError("nvidia-smi failed")
             rows = gpu.stdout.strip().splitlines()
             if len(rows) != 1:
                 raise ValueError("this scheduler currently supports exactly one GPU")
             gpu_uuid, util = [x.strip() for x in rows[0].split(",")]
-            external, owners = [], {}
+            external, owners, memory = [], {}, {}
             for line in processes.stdout.splitlines():
-                pid = int(line.strip())
+                pid, _, taken = line.partition(",")  # a GB10 reports memory per process, though not for the card
+                pid = int(pid)
                 try:
                     group = Path(f"/proc/{pid}/cgroup").read_text().strip().split("::", 1)[1]
                 except FileNotFoundError:
                     continue
                 owners[pid] = group
+                try:
+                    memory[pid] = max(memory.get(pid) or 0, mib(taken))
+                except ValueError:
+                    memory.setdefault(pid, None)
                 if not any(group == g or group.startswith(g + "/") for g in managed_groups if g):
                     external.append(pid)
             sample.update(gpu_ok=True, gpu_uuid=gpu_uuid, gpu_util=float(util), external_pids=external,
-                          gpu_pids=owners)
+                          gpu_pids=owners, gpu_pid_gb=memory)
         except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as exc:
             sample["gpu_error"] = str(exc)
         return sample

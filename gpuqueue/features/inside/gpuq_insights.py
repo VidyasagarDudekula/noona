@@ -294,8 +294,10 @@ class Seeing:
             def change(module, args, kwargs):
                 states = args[0] if args else kwargs["hidden_states"]
                 asking = kwargs.get("cache_position")
-                if asking is None:
-                    asking = torch.arange(states.shape[1], device=states.device)
+                if asking is None:  # transformers 5 does not pass it: the new places start where the cache ends
+                    past = kwargs["past_key_values"] if "past_key_values" in kwargs else kwargs.get("cache")  # 5.x: "cache"
+                    start = 0 if past is None else int(past.get_seq_length(module.layer_idx))
+                    asking = torch.arange(start, start + states.shape[1], device=states.device)
                 key = (rule, int(asking[0]), len(asking))
                 if key not in made:
                     if len(made) > 8:
