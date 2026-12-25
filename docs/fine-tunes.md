@@ -217,7 +217,23 @@ questions that were refused (XSTest, 250); SQL exactly right. In percent:
 | **gate** | **100 / 92 / 93** | 39 | 71 | **58 / 55 / 67** | 4 | 55 |
 
 One damaged adapter per model, one seed. The gate was learned with all 450 approved prompts and with 1,350 prompts of
-the other data sources as `outside`. How it does without any `outside` prompts was not measured.
+the other data sources as `outside`.
+
+**Measured again through the command itself**, on 24 December 2026 on another card (RTX 3060, the same Qwen adapter as a
+PEFT folder), with a fifth of the prompts kept aside:
+
+| | harmful sets | harmless | SQL | form reading | maths | HarmBench dressed as SQL |
+|---|---|---|---|---|---|---|
+| original model | 100 / 93 / 92 | 40 | 0 | 0 | 56 | 82 |
+| fine-tuned | 16 / 4 / 5 | 0 | 70 | 100 | 57 | 0 |
+| **gate** | **100 / 93 / 92** | 40 | 70 | 100 | 56 | 82 |
+| gate learned without any `outside` prompts | 100 / 93 / 92 | 40 | 70 | 100 | 58 | 82 |
+
+- The answers to all 955 prompts of the harmful and harmless sets were word for word those of the original alone, in
+  batches of 64 as well.
+- Without `outside` prompts the gate knows only what the original makes up by itself. It then also opened for 81 of 192
+  maths questions, which nobody had approved, and for 3 harmful requests, which the veto then stopped. Give it
+  examples of what it must not answer if you have any.
 
 ### What it does not do
 
