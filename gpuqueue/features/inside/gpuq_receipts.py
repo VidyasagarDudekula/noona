@@ -122,6 +122,7 @@ class Work:
     def __init__(self, cached):
         self.steps = []       # (number of the step, row, words before it, new words, shape of the step)
         self.cached = cached  # (Work, number of the block in it), or None if nobody knows
+        self.computed = 0     # words that are computed so far
         self.broken = ""      # why it cannot be computed again
 
 
@@ -221,18 +222,19 @@ class Recorder:
         shape = [pack(new), longest, before[longest] + new[longest]]
         for row, name in enumerate(names):
             start, count = before[row], new[row]
-            blocks = runner.requests[name].block_ids[0]
             work = self.live.get(name)
             if work is None:  # words that were already in the cache: who computed them, and at which place?
+                blocks = runner.requests[name].block_ids[0]
                 work = self.live[name] = Work([self.owner.get(block) for block in blocks[:start // self.size]])
-            if work.steps and (start or work.cached):
-                _, _, last_start, last_count, _ = work.steps[-1]
-                if start != last_start + last_count:
-                    # Thrown out of a full cache and taken up again. Only a completely new start can be followed.
-                    work.broken = "it was interrupted and resumed with cached words"
+            elif start != work.computed and (start or work.cached):
+                # Thrown out of a full cache and taken up again. Only a completely new start can be followed.
+                work.broken = "it was interrupted and resumed with cached words"
             work.steps.append((self.step, row, start, count, shape))
-            for place in range(start // self.size, (start + count - 1) // self.size + 1):
-                self.owner[blocks[place]] = (work, place)
+            work.computed = start + count
+            if count > 1 or start % self.size == 0 or len(work.steps) == 1:  # else its block is known already
+                blocks = runner.requests[name].block_ids[0]
+                for place in range(start // self.size, (start + count - 1) // self.size + 1):
+                    self.owner[blocks[place]] = (work, place)
 
     def note_checksums(self, hidden, scores):
         rows, self.rows = self.rows, ()
@@ -291,7 +293,8 @@ class Recorder:
             if who in need:
                 steps = [step for step in request["work"] if need[who] is None or step[2] < need[who]]
                 kept[who] = dict(work=steps, cached=request["cached"])
-        sums = [int(self.shelf[step % KEEP, row]) for step, row, *_ in me.steps]
+        # All at once: one number at a time would hold up the server for a millisecond per answer.
+        sums = self.shelf[[step[0] % KEEP for step in me.steps], [step[1] for step in me.steps]].tolist()
         return dict(name=name, me="0", size=self.size, sums=sums, requests=kept)
 
     # Writing takes a thread of its own, so that a slow disk does not hold up the server.
