@@ -7,7 +7,7 @@ import stat as S
 import tempfile
 import unittest
 
-from gpuqueue.limits import DEFAULTS, LimitsError, load_limits
+from noona.limits import DEFAULTS, LimitsError, load_limits
 
 
 def fake_stat(system_path, file_uid=0, file_mode=S.S_IFREG | 0o644, dir_uid=0, dir_mode=S.S_IFDIR | 0o755):
@@ -24,7 +24,7 @@ def fake_stat(system_path, file_uid=0, file_mode=S.S_IFREG | 0o644, dir_uid=0, d
 
 class LimitsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="gpuq-limits-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="noona-limits-")
         root = Path(self.tmp.name)
         (root / "etc").mkdir()
         self.system = root / "etc" / "policy.json"

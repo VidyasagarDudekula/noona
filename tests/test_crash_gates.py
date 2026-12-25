@@ -15,14 +15,14 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gpuqueue import limits as limits_module
-from gpuqueue.daemon import journal_boot_ends as REAL_JOURNAL_BOOT_ENDS
-from gpuqueue.backend import atomic_json
-from gpuqueue.policy import ACTIVE
+from noona import limits as limits_module
+from noona.daemon import journal_boot_ends as REAL_JOURNAL_BOOT_ENDS
+from noona.backend import atomic_json
+from noona.policy import ACTIVE
 
 
 class NoRealSystemPolicy(os.PathLike):
-    """Any use of the real /etc/gpuq/policy.json from a test fails loudly."""
+    """Any use of the real /etc/noona/policy.json from a test fails loudly."""
     def __fspath__(self):
         raise AssertionError("a test reached the real system policy path; pass a temp path")
     __str__ = __fspath__
@@ -100,14 +100,14 @@ def request(**changes):
 
 class CrashGateBase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="gpuq-crash-gate-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="noona-crash-gate-")
         self.home = Path(self.tmp.name)
-        self.patches = [patch("gpuqueue.daemon.Telemetry", FakeTelemetry),
-                        patch("gpuqueue.daemon.Systemd", FakeBackend),
-                        patch("gpuqueue.limits.SYSTEM_PATH", self.home / "system-policy.json"),
-                        patch("gpuqueue.daemon.PSTORE_DIR", self.home / "pstore"),
-                        patch("gpuqueue.daemon.USER_UNITS", self.home / "units"),
-                        patch("gpuqueue.daemon.journal_boot_ends", journal_ends_now)]
+        self.patches = [patch("noona.daemon.Telemetry", FakeTelemetry),
+                        patch("noona.daemon.Systemd", FakeBackend),
+                        patch("noona.limits.SYSTEM_PATH", self.home / "system-policy.json"),
+                        patch("noona.daemon.PSTORE_DIR", self.home / "pstore"),
+                        patch("noona.daemon.USER_UNITS", self.home / "units"),
+                        patch("noona.daemon.journal_boot_ends", journal_ends_now)]
         for p in self.patches:
             p.start()
         self.schedulers = []
@@ -121,7 +121,7 @@ class CrashGateBase(unittest.TestCase):
         self.schedulers.remove(s)
 
     def start_loop(self, s):
-        thread = threading.Thread(target=s.loop, daemon=True, name="gpuq-tick")
+        thread = threading.Thread(target=s.loop, daemon=True, name="noona-tick")
         thread.start()
         return thread
 
@@ -144,7 +144,7 @@ class CrashGateBase(unittest.TestCase):
         self.assertEqual(leaked, [], "T1: threads still running after the test")
 
     def scheduler(self):
-        from gpuqueue.daemon import Scheduler
+        from noona.daemon import Scheduler
         s = Scheduler(self.home)
         s.legacy_jobs = lambda: []
         s.config["quiet_seconds"] = 0
@@ -158,7 +158,7 @@ class CrashGateBase(unittest.TestCase):
 
     def cli(self, argv, rpc):
         """Run the real CLI with a captured rpc and a minimal environment."""
-        from gpuqueue import cli
+        from noona import cli
         out, err = io.StringIO(), io.StringIO()
         with patch.object(cli, "rpc", rpc), \
                 patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}, clear=True), \
@@ -193,12 +193,12 @@ class B1OwnerCeiling(CrashGateBase):
             # --session keeps B10's session rule from answering first once both are wired.
             code, out, err = self.cli(["submit", "--session", "t", "--gb", "88", "--", "true"],
                                       lambda home, req: s.handle(req))
-            self.assertNotEqual(code, 0, f"B1: `gpuq submit --gb 88` exited 0 and printed job {out.strip()[:12]}"
+            self.assertNotEqual(code, 0, f"B1: `noona submit --gb 88` exited 0 and printed job {out.strip()[:12]}"
                                 f" despite max_job_gb={POLICY['max_job_gb']}")
             self.assertIn("max_job_gb", err)
 
         with self.subTest("no submit flag names a ceiling or policy"):
-            from gpuqueue.cli import parser
+            from noona.cli import parser
             submit = parser()._subparsers._group_actions[0].choices["submit"]
             flags = [o for a in submit._actions for o in a.option_strings]
             self.assertFalse([f for f in flags if "policy" in f or "max-job" in f or "max-total" in f], flags)
@@ -321,7 +321,7 @@ class SafeModeDetails(CrashGateBase):
         self.assertIn(running["id"], listed)
         self.assertIn(twin["id"], listed)
         self.assertIn("same workload", listed[twin["id"]]["why"])
-        self.assertIn("gpuq release", status["safe_mode"]["release"])
+        self.assertIn("noona release", status["safe_mode"]["release"])
         self.assertNotIn(twin["id"], after.backend.starts, "a small job with the crashed job's workload ran")
         self.assertNotIn(gpu["id"], after.backend.starts, "a GPU job ran in safe mode")
         released = after.handle(dict(op="release"))
@@ -398,10 +398,10 @@ class B13SafeDefaults(CrashGateBase):
         self.assertEqual(code, 0, err)
         req = sent[-1]
         with self.subTest("GPU share defaults to 0 when no GPU is asked for"):
-            self.assertEqual(req["gpu"], 0, f"B13: `gpuq submit -- true` sends gpu={req['gpu']:g}, want 0")
+            self.assertEqual(req["gpu"], 0, f"B13: `noona submit -- true` sends gpu={req['gpu']:g}, want 0")
         with self.subTest("--max-min has a finite positive default"):
             self.assertTrue(math.isfinite(req["max_seconds"]) and req["max_seconds"] > 0,
-                            f"B13: `gpuq submit -- true` sends max_seconds={req['max_seconds']:g} (unlimited)")
+                            f"B13: `noona submit -- true` sends max_seconds={req['max_seconds']:g} (unlimited)")
         with self.subTest("an explicit GPU share is kept"):
             self.cli(["submit", "--gpu-share", "30", "--", "true"], capture)
             self.assertEqual(sent[-1]["gpu"], 30)
@@ -413,7 +413,7 @@ class B13SafeDefaults(CrashGateBase):
     def test_b13_exclusive_job_must_say_gpu_or_cpu(self):
         sent, rpc = self.capture()
         code, _, err = self.cli(["submit", "--exclusive", "--", "true"], rpc)
-        self.assertNotEqual(code, 0, f"B13: `gpuq submit --exclusive` without --gpu-share/--cpu-only was sent "
+        self.assertNotEqual(code, 0, f"B13: `noona submit --exclusive` without --gpu-share/--cpu-only was sent "
                                      f"(gpu={sent[-1]['gpu'] if sent else None})")
         self.assertIn("--gpu-share", err)
         self.assertIn("--cpu-only", err)
@@ -433,7 +433,7 @@ class B13SafeDefaults(CrashGateBase):
         self.assertEqual(code, 0, err)
         notices = json.loads(out).get("notices") or []
         self.assertTrue(any("CUDA is hidden" in n for n in notices),
-                        f"B13: `gpuq submit --json -- true` reply has no no-GPU notice (notices={notices})")
+                        f"B13: `noona submit --json -- true` reply has no no-GPU notice (notices={notices})")
         self.assertIn("CUDA is hidden", err)
         with self.subTest("--isolation gpu still means a GPU job (share 50), no notice"):
             code, out, err = self.cli(["submit", "--json", "--isolation", "gpu", "--", "true"], rpc)
@@ -441,7 +441,7 @@ class B13SafeDefaults(CrashGateBase):
 
 
 # Fixture numbers only, per term. The real numbers are the owner's decision.
-# Key names as in gpuqueue/limits.py: max_gpu_job_cpu_gb is the CPU + cache ceiling of a GPU job.
+# Key names as in noona/limits.py: max_gpu_job_cpu_gb is the CPU + cache ceiling of a GPU job.
 GPU_POLICY = dict(max_gpu_job_cpu_gb=16, max_job_gpu_gb=80, max_total_gb=100)
 
 
@@ -485,7 +485,7 @@ class B2GpuMemoryDeclaredPerTerm(CrashGateBase):
         with self.subTest("a CPU-only job needs no gpu_gb"):
             self.assertEqual(s.handle(request(gpu=0, gb=8))["state"], "queued")
 
-        with self.subTest("the GPU budget reaches the job as GPUQ_GPU_GB"):
+        with self.subTest("the GPU budget reaches the job as NOONA_GPU_GB"):
             for j in s.store.unfinished():
                 s.handle(dict(op="cancel", id=j["id"]))
             try:
@@ -500,12 +500,12 @@ class B2GpuMemoryDeclaredPerTerm(CrashGateBase):
                 seen.update(kwargs["env"])
                 return FakeChild()
 
-            from gpuqueue import worker
+            from noona import worker
             with patch.object(worker.subprocess, "Popen", popen):
                 worker.run(self.home, job["id"])
-            self.assertEqual(seen.get("GPUQ_GPU_GB"), "70",
-                             f"B2: job env has GPUQ_GPU_GB={seen.get('GPUQ_GPU_GB')!r}; "
-                             f"gpuq vars present: {sorted(k for k in seen if k.startswith('GPUQ_'))}")
+            self.assertEqual(seen.get("NOONA_GPU_GB"), "70",
+                             f"B2: job env has NOONA_GPU_GB={seen.get('NOONA_GPU_GB')!r}; "
+                             f"noona vars present: {sorted(k for k in seen if k.startswith('NOONA_'))}")
 
         with self.subTest("the CLI has --gpu-gb"):
             sent = []
@@ -513,7 +513,7 @@ class B2GpuMemoryDeclaredPerTerm(CrashGateBase):
                 code, _, err = self.cli(["submit", "--gpu-share", "50", "--gb", "8", "--gpu-gb", "70", "--", "true"],
                                         lambda home, req: sent.append(req) or dict(req, id="0" * 32))
             except SystemExit as exc:
-                self.fail(f"B2: `gpuq submit --gpu-gb 70` rejected by the CLI parser (exit {exc.code})")
+                self.fail(f"B2: `noona submit --gpu-gb 70` rejected by the CLI parser (exit {exc.code})")
             self.assertEqual(code, 0, err)
             self.assertEqual(sent[-1].get("gpu_gb"), 70)
 
@@ -560,7 +560,7 @@ class FakeGpuTelemetry(FakeTelemetry):
 class PerJobCgroupBackend(FakeBackend):
     def start(self, job):
         super().start(job)
-        self.units[job["id"]]["ControlGroup"] = f"/app.slice/gpuq-job-{job['id']}.service"
+        self.units[job["id"]]["ControlGroup"] = f"/app.slice/noona-job-{job['id']}.service"
 
 
 class B12UndeclaredGpuUse(CrashGateBase):
@@ -568,12 +568,12 @@ class B12UndeclaredGpuUse(CrashGateBase):
         super().setUp()
         for p in self.patches:
             p.stop()
-        self.patches = [patch("gpuqueue.daemon.Telemetry", FakeGpuTelemetry),
-                        patch("gpuqueue.daemon.Systemd", PerJobCgroupBackend),
-                        patch("gpuqueue.limits.SYSTEM_PATH", self.home / "system-policy.json"),
-                        patch("gpuqueue.daemon.PSTORE_DIR", self.home / "pstore"),
-                        patch("gpuqueue.daemon.USER_UNITS", self.home / "units"),
-                        patch("gpuqueue.daemon.journal_boot_ends", journal_ends_now)]
+        self.patches = [patch("noona.daemon.Telemetry", FakeGpuTelemetry),
+                        patch("noona.daemon.Systemd", PerJobCgroupBackend),
+                        patch("noona.limits.SYSTEM_PATH", self.home / "system-policy.json"),
+                        patch("noona.daemon.PSTORE_DIR", self.home / "pstore"),
+                        patch("noona.daemon.USER_UNITS", self.home / "units"),
+                        patch("noona.daemon.journal_boot_ends", journal_ends_now)]
         for p in self.patches:
             p.start()
 
@@ -661,7 +661,7 @@ class B14fSocketBeforeTelemetry(CrashGateBase):
                 return json.loads(stream.readline())
 
     def test_b14f_daemon_answers_status_while_startup_telemetry_hangs(self):
-        from gpuqueue import daemon
+        from noona import daemon
         atomic_json(self.home / "config.json", dict(poll_seconds=3600))
         servers = []
 
@@ -714,7 +714,7 @@ class B10SessionRequired(CrashGateBase):
             try:
                 job = s.handle(request(**changes))
             except ValueError as exc:
-                self.assertTrue("GPUQ_SESSION" in str(exc) or "--session" in str(exc),
+                self.assertTrue("NOONA_SESSION" in str(exc) or "--session" in str(exc),
                                 f"B10: refusal does not say how to set the session: {exc}")
             else:
                 self.fail(f"B10: {label} with empty session accepted as job {job['id'][:12]}")
@@ -723,13 +723,13 @@ class B10SessionRequired(CrashGateBase):
             refused("gpu=50 job", session="", gpu=50, gb=8, gpu_gb=10)
         with self.subTest("CPU job over the threshold, empty session"):
             refused("gpu=0 gb=32 job (threshold 16)", session="", gpu=0, gb=32)
-        with self.subTest("CLI with no GPUQ_SESSION in the environment"):
+        with self.subTest("CLI with no NOONA_SESSION in the environment"):
             # gpu_gb is added in the rpc, so this subtest does not depend on B2's --gpu-gb flag.
             code, out, err = self.cli(["submit", "--gpu-share", "50", "--gb", "8", "--", "true"],
                                       lambda home, req: s.handle(dict(req, gpu_gb=10)))
-            self.assertNotEqual(code, 0, f"B10: `gpuq submit --gpu-share 50` without a session exited 0 "
+            self.assertNotEqual(code, 0, f"B10: `noona submit --gpu-share 50` without a session exited 0 "
                                          f"(job {out.strip()[:12]})")
-            self.assertTrue("GPUQ_SESSION" in err or "--session" in err, err)
+            self.assertTrue("NOONA_SESSION" in err or "--session" in err, err)
         with self.subTest("small CPU job without a session is still accepted"):
             self.assertEqual(s.handle(request(session="", gpu=0, gb=4))["state"], "queued")
         with self.subTest("GPU job with a session is accepted"):
@@ -812,7 +812,7 @@ class LimitsWiring(CrashGateBase):
     """C1 slice 2 row 1: owner limits in the daemon (guide answers Q1, Q2)."""
     def test_no_test_can_read_the_real_system_policy(self):
         with patch.object(limits_module, "SYSTEM_PATH", NoRealSystemPolicy()):
-            from gpuqueue.daemon import Scheduler
+            from noona.daemon import Scheduler
             with self.assertRaisesRegex(AssertionError, "real system policy path"):
                 Scheduler(self.home)
 
@@ -872,8 +872,8 @@ class GpuLoadingWindow(CrashGateBase):
 # Attack tests by builder 2 (adversarial review of C1 slice 1, 2026-12-19), copied unchanged in
 # substance; only the imports differ, because they now live in this file.
 # Findings A1-A4.
-from gpuqueue.backend import GIB
-import gpuqueue.daemon as daemon_module
+from noona.backend import GIB
+import noona.daemon as daemon_module
 
 
 class ScriptedTelemetry(FakeTelemetry):
@@ -892,7 +892,7 @@ class ScriptedTelemetry(FakeTelemetry):
 class Attack(CrashGateBase):
     def setUp(self):
         super().setUp()
-        self.patches.append(patch("gpuqueue.daemon.Telemetry", ScriptedTelemetry))
+        self.patches.append(patch("noona.daemon.Telemetry", ScriptedTelemetry))
         self.patches[-1].start()
 
     def wait_for_capacity(self, s, limit=2.0):
@@ -961,10 +961,10 @@ class Attack(CrashGateBase):
                 d = super().sample(groups)
                 d["total_gb"] = None  # garbage: set_capacity raises TypeError inside the locked block
                 return d
-        with patch("gpuqueue.daemon.Telemetry", Garbage):
+        with patch("noona.daemon.Telemetry", Garbage):
             before = set(threading.enumerate())
             s = self.scheduler()
-            mine = [t for t in threading.enumerate() if t not in before and t.name == "gpuq-telemetry"]
+            mine = [t for t in threading.enumerate() if t not in before and t.name == "noona-telemetry"]
             time.sleep(0.3)
             alive = [t for t in mine if t.is_alive()]
             health = s.telemetry_health()
@@ -984,7 +984,7 @@ class AttackCadence(Attack):
                 calls.append(time.monotonic())
                 time.sleep(0.5)  # slower than the tick's wait below
                 return FakeTelemetry.sample(self, groups)
-        with patch("gpuqueue.daemon.Telemetry", Slow), patch.object(daemon_module, "TELEMETRY_WAIT_SECONDS", 0.1):
+        with patch("noona.daemon.Telemetry", Slow), patch.object(daemon_module, "TELEMETRY_WAIT_SECONDS", 0.1):
             s = self.scheduler()  # poll_seconds default 2.0
             self.start_loop(s)
             time.sleep(6.0)
@@ -1009,7 +1009,7 @@ class Rev1Review(CrashGateBase):
             def sample(self, groups):
                 time.sleep(1.5)  # B9: nvidia-smi slow during a big job
                 return super().sample(groups)
-        with patch("gpuqueue.daemon.Telemetry", Slow):
+        with patch("noona.daemon.Telemetry", Slow):
             s = self.scheduler()  # poll_seconds 2.0, TELEMETRY_WAIT_SECONDS 2.0 (defaults)
             job = s.handle(request(name="runaway", gb=10, gpu=0))
             self.start_loop(s)
@@ -1143,9 +1143,9 @@ class Rev1Review(CrashGateBase):
     def test_heartbeat_is_what_the_black_box_reads(self):
         """Runs once blackbox.py and the daemon are in one tree; until then the fields are pinned above."""
         try:
-            from gpuqueue.blackbox import Heartbeat
+            from noona.blackbox import Heartbeat
         except ImportError:
-            self.skipTest("gpuqueue.blackbox is not in this tree yet")
+            self.skipTest("noona.blackbox is not in this tree yet")
         s = self.scheduler()
         s.write_heartbeat()
         self.assertEqual(dict(Heartbeat(self.home / "heartbeat.json")())["daemon"], "ok")
@@ -1165,7 +1165,7 @@ class Rev1Review(CrashGateBase):
                     gate.wait(10)  # the second call hangs until released (in finally)
                 return super().sample(groups)
         try:
-            with patch("gpuqueue.daemon.Telemetry", Gated):
+            with patch("noona.daemon.Telemetry", Gated):
                 s = self.scheduler()
                 job = s.handle(request(name="runaway", gb=10, gpu=0))
                 self.tick(s)
@@ -1193,7 +1193,7 @@ class Rev1Review(CrashGateBase):
             def sample(self, groups):
                 calls.append(time.monotonic())
                 return super().sample(groups)
-        with patch("gpuqueue.daemon.Telemetry", Counting):
+        with patch("noona.daemon.Telemetry", Counting):
             s = self.scheduler()  # poll_seconds 2.0
             self.start_loop(s)
             end = time.monotonic() + 4.0
@@ -1263,7 +1263,7 @@ class SparkSize(FakeTelemetry):
 
 class SliceTwoBase(CrashGateBase):
     def spark(self):
-        p = patch("gpuqueue.daemon.Telemetry", SparkSize)
+        p = patch("noona.daemon.Telemetry", SparkSize)
         p.start()
         self.patches.append(p)
         return self.scheduler()
@@ -1276,7 +1276,7 @@ class SliceTwoBase(CrashGateBase):
         job = before.handle(request(name="engine", gpu=50, gb=8, gpu_gb=60, session="a"))
         self.tick(before)
         if clean_stop:
-            before.mark_clean_shutdown()  # SIGTERM: an orderly reboot, or a manual systemctl --user stop gpuq
+            before.mark_clean_shutdown()  # SIGTERM: an orderly reboot, or a manual systemctl --user stop noona
             marker = self.home / "clean-shutdown"
             data = json.loads(marker.read_text())
             data["time"] = time.time() - stop_age  # how long before this start the daemon was stopped
@@ -1319,7 +1319,7 @@ class SliceTwoReview(SliceTwoBase):
         engine = s.handle(request(name="prep-then-load", gpu=50, gb=8, gpu_gb=80, session="a"))
         self.tick(s)
         self.assertIn(engine["id"], s.backend.starts)
-        s.telemetry.available_gb = 90  # meanwhile 20 GiB more in use outside gpuq
+        s.telemetry.available_gb = 90  # meanwhile 20 GiB more in use outside noona
         # 11 min of CPU preprocessing (tokenizing, data prep): the GPU memory is NOT allocated yet,
         # so MemAvailable is still 90.
         self.started_ago(s, engine, 660)
@@ -1333,7 +1333,7 @@ class SliceTwoReview(SliceTwoBase):
     # ---- C2: a daemon restart mid-load keeps the count (fields persisted) ---------------------------
     def test_c2_daemon_restart_mid_load_keeps_window(self):
         PersistentBackend.shared = {}
-        p = patch("gpuqueue.daemon.Systemd", PersistentBackend)
+        p = patch("noona.daemon.Systemd", PersistentBackend)
         p.start()
         self.patches.append(p)
         s = self.spark()
@@ -1403,7 +1403,7 @@ class X1ConfigTightenOnly(CrashGateBase):
                  max_jobs=64, host_idle_percent=90)
 
     def test_every_loosening_value_is_ignored_and_reported(self):
-        from gpuqueue.policy import DEFAULTS
+        from noona.policy import DEFAULTS
         atomic_json(self.home / "config.json", self.LOOSE)
         s = self.scheduler()  # (the fixture then sets quiet_seconds=0 by hand, as every test here does)
         status = s.handle(dict(op="status"))
@@ -1450,7 +1450,7 @@ class X2GpuOutstanding(unittest.TestCase):
                     unmanaged_available_at_start=base, memory_gb=memory_gb)
 
     def outstanding(self, active, available):
-        from gpuqueue.policy import gpu_outstanding
+        from noona.policy import gpu_outstanding
         return gpu_outstanding(active, available)
 
     def test_counts_until_the_host_loses_it_whatever_the_age(self):
@@ -1473,7 +1473,7 @@ class X2GpuOutstanding(unittest.TestCase):
         self.assertEqual(self.outstanding(jobs, 15), 30)
 
     def test_a_credit_is_taken_back_when_the_memory_comes_back(self):
-        # A build outside gpuq took 30 and looked like a's allocation when b started; then the build ended.
+        # A build outside noona took 30 and looked like a's allocation when b started; then the build ended.
         jobs = [dict(self.gpu_job("a", 30, started=1.0, base=188), gpu_left_gb=0), self.gpu_job("b", 40, started=2.0, base=158)]
         self.assertEqual(self.outstanding(jobs, 158), 40)
         self.assertEqual(self.outstanding(jobs, 188), 70)
@@ -1507,7 +1507,7 @@ class SimulatedHost(FakeTelemetry):
 class G2GpuJobsLoadOneAtATime(CrashGateBase):
     def setUp(self):
         super().setUp()
-        for p in (patch("gpuqueue.daemon.Telemetry", SimulatedHost), patch("gpuqueue.daemon.Systemd", PerJobCgroupBackend)):
+        for p in (patch("noona.daemon.Telemetry", SimulatedHost), patch("noona.daemon.Systemd", PerJobCgroupBackend)):
             p.start()
             self.patches.append(p)
         atomic_json(self.home / "system-policy.json", {})
@@ -1613,7 +1613,7 @@ class G2GpuJobsLoadOneAtATime(CrashGateBase):
 
     def test_random_histories_are_as_safe_without_the_wait(self):
         """The wait is a convenience: with it switched off, the count alone must hold."""
-        with patch("gpuqueue.policy.LOADING_SECONDS", 0):
+        with patch("noona.policy.LOADING_SECONDS", 0):
             self.random_histories()
 
     def random_histories(self):
@@ -1621,7 +1621,7 @@ class G2GpuJobsLoadOneAtATime(CrashGateBase):
         declared, earlier jobs may still take the rest of theirs, jobs end. What is counted as still to
         come must never be less than what really is."""
         import random
-        from gpuqueue.policy import gpu_outstanding
+        from noona.policy import gpu_outstanding
         rng, checks, together = random.Random(20261222), 0, 0
         for _ in range(6):
             s = self.scheduler()
@@ -1719,7 +1719,7 @@ class X3MarkerMustBeAtBootEnd(SliceTwoBase):
 
     def test_normal_reboot_three_seconds_before_journal_end_is_clean(self):
         ends = {}
-        with patch("gpuqueue.daemon.journal_boot_ends", lambda: ends):
+        with patch("noona.daemon.journal_boot_ends", lambda: ends):
             before = self.spark()
             job = before.handle(request(name="engine", gpu=50, gb=8, gpu_gb=60))
             self.tick(before)
@@ -1746,7 +1746,7 @@ class X3MarkerMustBeAtBootEnd(SliceTwoBase):
     def test_journal_unreadable_is_safe_mode_with_reason(self):
         def unreadable():
             raise OSError("journalctl --list-boots exited 1: No journal files were found.")
-        with patch("gpuqueue.daemon.journal_boot_ends", unreadable):
+        with patch("noona.daemon.journal_boot_ends", unreadable):
             after, _ = self._reboot_with_running_job(clean_stop=True, pstore_record=False)
         status = after.handle(dict(op="status"))
         self.assertTrue(status["safe_mode"], "X3: unreadable journal must fail closed")
@@ -1754,7 +1754,7 @@ class X3MarkerMustBeAtBootEnd(SliceTwoBase):
         self.assertIn("No journal files were found", status["safe_mode"]["reason"])
 
     def test_marker_boot_missing_from_journal_is_safe_mode(self):
-        with patch("gpuqueue.daemon.journal_boot_ends", lambda: {"someotherboot": time.time()}):
+        with patch("noona.daemon.journal_boot_ends", lambda: {"someotherboot": time.time()}):
             after, _ = self._reboot_with_running_job(clean_stop=True, pstore_record=False)
         self.assertIn("which the journal does not list", after.safe_mode["reason"])
 
@@ -1770,7 +1770,7 @@ class X3MarkerMustBeAtBootEnd(SliceTwoBase):
     def test_same_boot_restart_does_not_read_the_journal(self):
         def must_not_run():
             raise AssertionError("journal read on a same-boot restart")
-        with patch("gpuqueue.daemon.journal_boot_ends", must_not_run):
+        with patch("noona.daemon.journal_boot_ends", must_not_run):
             before = self.spark()
             before.handle(request(name="engine", gpu=50, gb=8, gpu_gb=60))
             self.tick(before)
@@ -1780,7 +1780,7 @@ class X3MarkerMustBeAtBootEnd(SliceTwoBase):
 
     def test_journal_output_is_parsed_and_failures_raise(self):
         import subprocess
-        from gpuqueue import daemon
+        from noona import daemon
         journal_boot_ends = REAL_JOURNAL_BOOT_ENDS  # the fixture replaced the module's function
         # The real format of journalctl 255; the boot ids are made up.
         out = (b'[{"index":-1,"boot_id":"0123456789abcdef0123456789abcdef","first_entry":1797465451220577,'
@@ -1807,7 +1807,7 @@ class X3MarkerMustBeAtBootEnd(SliceTwoBase):
 class X4ReleaseIsAttributed(SliceTwoBase):
     def test_release_over_the_socket_records_the_senders_pid_uid_and_command_line(self):
         import socket
-        from gpuqueue import daemon
+        from noona import daemon
         after, crashed = self._reboot_with_running_job(clean_stop=False, pstore_record=False)
         path = str(self.home / "queue.sock")
         server = daemon.Server(path, daemon.Handler)
@@ -1837,7 +1837,7 @@ class X4ReleaseIsAttributed(SliceTwoBase):
         self.assertIn(crashed["id"], status["last_release"]["released"])
 
     def cli_release(self, s, argv, stdin_text, tty):
-        from gpuqueue import cli
+        from noona import cli
 
         class Stdin(io.StringIO):
             def isatty(self):

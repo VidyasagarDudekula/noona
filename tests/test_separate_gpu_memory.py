@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gpuqueue import backend, daemon
-from gpuqueue.backend import atomic_json
-from gpuqueue.policy import fits, gpu_memory_fits, host_defaults, job_to_stop
+from noona import backend, daemon
+from noona.backend import atomic_json
+from noona.policy import fits, gpu_memory_fits, host_defaults, job_to_stop
 from tests.test_crash_gates import CrashGateBase, FakeBackend, FakeTelemetry, request
 
 
@@ -42,7 +42,7 @@ class OwnCgroupBackend(FakeBackend):
 class SeparateBase(CrashGateBase):
     def setUp(self):
         super().setUp()
-        for p in (patch("gpuqueue.daemon.Telemetry", Card), patch("gpuqueue.daemon.Systemd", OwnCgroupBackend)):
+        for p in (patch("noona.daemon.Telemetry", Card), patch("noona.daemon.Systemd", OwnCgroupBackend)):
             p.start()
             self.patches.append(p)
 
@@ -222,7 +222,7 @@ class StopTheTaker(SeparateBase):
         self.assertEqual(self.states(s, jobs), ["running", "running"])
 
     def test_a_job_that_just_ended_keeps_its_result(self):
-        for late in (False, True):  # the receipt appears before, or just after, gpuq decided to stop it
+        for late in (False, True):  # the receipt appears before, or just after, noona decided to stop it
             s, jobs = self.run_jobs(5, 12)
             self.hold(s, jobs[0], 14); self.hold(s, jobs[1], 2)
             self.tick(s)
@@ -251,7 +251,7 @@ class StopTheTaker(SeparateBase):
                 atomic_json(self.home / "jobs" / jobs[0]["id"] / "result.json", dict(exit_code=code))
             self.tick(s)
             done = s.store.get(jobs[0]["id"])
-            self.assertEqual((done["exit_code"], "stopped by gpuq" in done["reason"]), (wanted, code != 7))
+            self.assertEqual((done["exit_code"], "stopped by noona" in done["reason"]), (wanted, code != 7))
 
     def test_memory_of_a_job_that_never_stops_is_not_counted_as_coming_back(self):
         jobs = [dict(id=0, state="stopping", gpu=10, gpu_gb=4, gpu_seen_gb=12),
@@ -366,7 +366,7 @@ class Admission(SeparateBase):
         for _ in range(3):
             self.tick(s)
         self.assertEqual(set(s.backend.starts), {cpu["id"], small["id"]})
-        self.assertIn("2.0 GiB is used outside gpuq", s.store.get(big["id"])["reason"])
+        self.assertIn("2.0 GiB is used outside noona", s.store.get(big["id"])["reason"])
         s.handle(dict(op="cancel", id=small["id"]))
         s.telemetry.other = 0
         self.tick(s)
@@ -532,7 +532,7 @@ class Admission(SeparateBase):
         self.assertEqual(s.backend.starts, [a["id"]])
 
     def test_without_a_reading_gpu_jobs_are_held_and_cpu_jobs_accepted(self):
-        with patch.object(Card, "ok", False), patch("gpuqueue.daemon.SUBMIT_WAIT_SECONDS", 0.1):
+        with patch.object(Card, "ok", False), patch("noona.daemon.SUBMIT_WAIT_SECONDS", 0.1):
             s = self.scheduler()
             self.tick(s)
             with self.assertRaisesRegex(ValueError, "size is unknown"):
@@ -562,7 +562,7 @@ class Admission(SeparateBase):
 
     @patch.object(daemon, "GROWING_SECONDS", 0)  # the count alone must hold
     def test_random_histories_never_fill_the_card(self):
-        """Jobs take and give back memory between samples, some more than they declared, and end; memory outside gpuq
+        """Jobs take and give back memory between samples, some more than they declared, and end; memory outside noona
         comes and goes. At every start, what the running jobs declared or hold and what is used outside must fit the
         card with the new job in full. And jobs must really have run together."""
         rng, together, fullest, checks = random.Random(7), 0, 0, 0
@@ -693,7 +693,7 @@ class Hint(unittest.TestCase):
     def test_the_submitter_is_told_when_much_was_reserved_for_nothing(self):
         import contextlib
         import io
-        from gpuqueue import cli
+        from noona import cli
         done = dict(id="x", name="n", state="succeeded", exit_code=0, measurement_valid=True, reason="r", gpu_gb=20)
         for peak, told in ((5, True), (18, False), (None, False)):
             err = io.StringIO()

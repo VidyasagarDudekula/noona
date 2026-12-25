@@ -1,10 +1,10 @@
-# What can the model actually see? `gpuq run --eyetest`
+# What can the model actually see? `noona run --eyetest`
 
 ```sh
-gpuq run --gpu-share 50 --gpu-gb 8 --eyetest -- python train.py
+noona run --gpu-share 50 --gpu-gb 8 --eyetest -- python train.py
 ```
 
-No change to the program. Once, on a few rows of a real batch, gpuq changes part of the input, runs the model again and
+No change to the program. Once, on a few rows of a real batch, Noona changes part of the input, runs the model again and
 looks which answers move. The result is in the job's log:
 
 ```

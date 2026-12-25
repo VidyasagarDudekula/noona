@@ -1,5 +1,5 @@
 """A short fine-tuning of a chat model, right or with one planted fault. train.py JOB.json [none|shifted|prompt|frozen|wrong]
-JOB.json is also what `gpuq check` compares the training with."""
+JOB.json is also what `noona check` compares the training with."""
 import json
 import sys
 

@@ -1,4 +1,4 @@
-# Compute a served answer again, bit for bit: `--receipts`, `gpuq replay`, `gpuq why`
+# Compute a served answer again, bit for bit: `--receipts`, `noona replay`, `noona why`
 
 A customer got a wrong answer from your model on Tuesday. Compute that exact answer again, and find the sentence that
 caused it.
@@ -7,20 +7,20 @@ A busy model server mixes many users into one batch, and the batch changes the n
 again, even at temperature 0, usually gives another text: in our tests the same text came back in 32 of 114 cases.
 
 ```sh
-gpuq run --receipts --gpu-share 100 --gpu-gb 20 --max-min 0 -- vllm serve MODEL --gpu-memory-utilization 0.75
+noona run --receipts --gpu-share 100 --gpu-gb 20 --max-min 0 -- vllm serve MODEL --gpu-memory-utilization 0.75
 
-gpuq replay JOB                          # compute all its answers again and compare every bit
-gpuq replay JOB ANSWER ...               # only these; ANSWER, right after JOB, is the "id" the server gave it
-gpuq replay JOB --odds OUT.jsonl         # also write the exact probability every word had when it was served
-gpuq why JOB ANSWER --good '\b48\b'      # which part of the question caused this wrong answer?
-gpuq replay --try MODEL --gpu-share 100 --gpu-gb 20     # can this model be repeated on this machine at all?
+noona replay JOB                          # compute all its answers again and compare every bit
+noona replay JOB ANSWER ...               # only these; ANSWER, right after JOB, is the "id" the server gave it
+noona replay JOB --odds OUT.jsonl         # also write the exact probability every word had when it was served
+noona why JOB ANSWER --good '\b48\b'      # which part of the question caused this wrong answer?
+noona replay --try MODEL --gpu-share 100 --gpu-gb 20     # can this model be repeated on this machine at all?
 ```
 
 `JOB` is the ID of the server's job (its first characters are enough) or the path of a receipts file. Nothing has to
 be installed: the recorder is loaded into your unchanged server. `replay` and `why` run with the Python the server ran
 with (with the path of a file: the active one, or `--python PATH`). They need the same model and the same kind of card.
 
-It was built for and measured with **vLLM 0.9.2**. With another version gpuq tries, and says so.
+It was built for and measured with **vLLM 0.9.2**. With another version Noona tries, and says so.
 
 ## Receipts
 
@@ -28,22 +28,22 @@ It was built for and measured with **vLLM 0.9.2**. With another version gpuq tri
 of the batch had, how long the longest row was, and which row was this one. That is 1 to 6 KB per answer. Later the
 answer is computed again alone, with random words in all other rows, and every bit is the same.
 
-- They are in `receipts.jsonl` in the job's folder, readable only by you. `gpuq report JOB` counts them, says which
+- They are in `receipts.jsonl` in the job's folder, readable only by you. `noona report JOB` counts them, says which
   answers cannot be computed again and why, and names the last ones.
-- **A receipt also holds the question and the answer**, as word numbers. `GPUQ_RECEIPTS_WORDS=0` leaves them out; then
+- **A receipt also holds the question and the answer**, as word numbers. `NOONA_RECEIPTS_WORDS=0` leaves them out; then
   `replay` and `why` have nothing to work with. The lengths of the rows can say something about other users, even
   without their words.
-- The file may grow to 1024 MB; `GPUQ_RECEIPTS_MB=N` changes that. At the limit the recording ends, with a message.
+- The file may grow to 1024 MB; `NOONA_RECEIPTS_MB=N` changes that. At the limit the recording ends, with a message.
 - A fault in the recorder ends the recording, never the server; so does a disk that does not keep up. The log then says
   `RECORDING STOPPED` or `NOTHING IS RECORDED`.
 - It also holds which settings acted on the scores after the model: penalties, `top_p`, `top_k`, `min_p` and
   `min_tokens` with their numbers; of a grammar, `logit_bias`, allowed or bad words only that they were there.
 - The checksum is taken one layer before the scores, so a change of the output layer alone is not noticed, unless the
-  server ran with `GPUQ_RECEIPTS_DEEP=1`.
+  server ran with `NOONA_RECEIPTS_DEEP=1`.
 - vLLM takes a share of the whole card. Choose `--gpu-memory-utilization` so that it stays below `--gpu-gb`, because
   the queue stops a job that takes more than it declared.
 
-## `gpuq replay`
+## `noona replay`
 
 `--gpu-share`, `--gpu-gb`, `--gb` and `--cpus` are taken from the server's job unless you give them; with the path of a
 file you must give the first two. If the server still runs, the replay waits until there is room on the card.
@@ -74,7 +74,7 @@ passes settings to vLLM.
 Exit status: 0 every answer asked for is the same (with `--odds`: and exact), 3 some are not or have no usable receipt,
 4 nothing could be tested (the text says why), 5 still running.
 
-## `gpuq why`
+## `noona why`
 
 You say what a right answer looks like: `--good REGEX` (found in every right answer) or `--bad REGEX` (found in every
 wrong one). A real run, with 40 customers at once and an old note hidden in one document:
@@ -97,8 +97,8 @@ clear result, even if the cause is plain to see. Exit status: 0 cause named, 3 n
 
 ## Measured
 
-**With gpuq itself**, as a user meets it: `gpuq run --receipts -- vllm serve`, 200 web requests from 40 clients at once with
-shared beginnings, some sampled, some that hang up; then `gpuq replay JOB --odds` and `gpuq why`. vLLM 0.9.2, compiled
+**With Noona itself**, as a user meets it: `noona run --receipts -- vllm serve`, 200 web requests from 40 clients at once with
+shared beginnings, some sampled, some that hang up; then `noona replay JOB --odds` and `noona why`. vLLM 0.9.2, compiled
 graphs, up to 64 rows, 24 and 25 December 2026:
 
 | card | model | answers identical | word probabilities equal to what the server told its customers | the planted cause |
@@ -124,7 +124,7 @@ A replay is not quick: 200 answers took 18 minutes on the RTX 3060, because ever
 | **AWQ 4 bit (Qwen2.5 7B)** | **0 of 20** |
 
 AWQ fails because its kernel adds numbers in the order in which they arrive: the same step done twice gives different
-bits, so no record can help. `gpuq replay --try` finds that out and says so.
+bits, so no record can help. `noona replay --try` finds that out and says so.
 
 **A changed story does not pass.** With one word of the question or of its hidden documents changed, 40 of 40 were
 caught; one word of the answer, 40 of 40; the last word of the answer, 12 of 12 (where it can be checked). This shows that
@@ -164,7 +164,7 @@ the usual way, gave 13 of 3,917 probabilities right, and the weight of a whole a
 
 - [Detent](https://arxiv.org/abs/2611.10611), vLLM's batch-invariant mode and
   [Thinking Machines' kernels](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/) make the
-  **live server** independent of the batch. gpuq leaves the server as it is and reproduces what it did.
+  **live server** independent of the batch. Noona leaves the server as it is and reproduces what it did.
 - [DiFR](https://arxiv.org/abs/2511.20621) checks answers within a tolerance.
 - [ContextCite](https://github.com/MadryLab/context-cite) and
   [Causal Agent Replay](https://arxiv.org/abs/2606.08275) find causes in a context, without the exact served run.

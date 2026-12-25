@@ -15,8 +15,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gpuqueue import cli, daemon
-from gpuqueue.features import duel
+from noona import cli, daemon
+from noona.features import duel
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -254,7 +254,7 @@ class FastCpuTests(unittest.TestCase):
                 (Path(system) / f"cpu{cpu}").mkdir()
                 (Path(system) / f"cpu{cpu}" / "cpu_capacity").write_text(f"{capacity}\n")
             self.assertEqual(duel.fast_cpus({0, 1, 2, 3, 4}, 3, system), {2, 3, 4})
-            self.assertEqual(duel.fast_cpus({0, 1, 2, 3}, 2, system), {2, 3})  # a CPU gpuq keeps jobs off stays unused
+            self.assertEqual(duel.fast_cpus({0, 1, 2, 3}, 2, system), {2, 3})  # a CPU noona keeps jobs off stays unused
             self.assertIsNone(duel.fast_cpus({0, 1, 2, 3, 4}, 4, system))
             self.assertIsNone(duel.fast_cpus({2, 3, 4}, 1, system))
             self.assertIsNone(duel.fast_cpus({0, 9}, 1, system))
@@ -294,7 +294,7 @@ class Backend:
         self.home, self.units = home, {}
 
     def start(self, job):
-        self.units[job["id"]] = subprocess.Popen([sys.executable, str(ROOT / "gpuq.py"), "--home", str(self.home),
+        self.units[job["id"]] = subprocess.Popen([sys.executable, str(ROOT / "bin/noona"), "--home", str(self.home),
                                                   "worker", job["id"]])
 
     def inspect(self, job):
@@ -314,14 +314,14 @@ class WholePathTests(unittest.TestCase):
     """The real command line, daemon, socket and worker. Only the GPU readings and systemd are made up."""
     @classmethod
     def setUpClass(cls):
-        folder = tempfile.TemporaryDirectory(prefix="gpuq-duel-")
+        folder = tempfile.TemporaryDirectory(prefix="noona-duel-")
         cls.addClassCleanup(folder.cleanup)
         cls.home = folder.name
         for name, value in (("daemon.Telemetry", Telemetry), ("daemon.Systemd", Backend),
                             ("limits.SYSTEM_PATH", Path(cls.home) / "policy-of-nobody.json"),
                             ("daemon.PSTORE_DIR", Path(cls.home) / "no-crashes"),
                             ("daemon.journal_boot_ends", dict), ("daemon.Scheduler.legacy_jobs", lambda self: [])):
-            replaced = patch("gpuqueue." + name, value)
+            replaced = patch("noona." + name, value)
             replaced.start()
             cls.addClassCleanup(replaced.stop)
         cls.scheduler = daemon.Scheduler(cls.home)
@@ -338,12 +338,12 @@ class WholePathTests(unittest.TestCase):
         Telemetry.external = []
 
     def duel(self, *words, options=("--json",)):
-        done = subprocess.run([sys.executable, str(ROOT / "gpuq.py"), "--home", self.home, "duel", "--cpu-only",
+        done = subprocess.run([sys.executable, str(ROOT / "bin/noona"), "--home", self.home, "duel", "--cpu-only",
                                "--gb", "1", *options, *words], capture_output=True, text=True, timeout=60)
         return done.returncode, json.loads(done.stdout) if "--json" in options and done.stdout else done.stdout + done.stderr
 
     def report(self, identifier):
-        done = subprocess.run([sys.executable, str(ROOT / "gpuq.py"), "--home", self.home, "report", identifier],
+        done = subprocess.run([sys.executable, str(ROOT / "bin/noona"), "--home", self.home, "report", identifier],
                               capture_output=True, text=True, timeout=60)
         return done.returncode, done.stdout + done.stderr
 
@@ -387,21 +387,21 @@ class WholePathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "torch.py").write_text("class nn:\n    class Module:\n        def __call__(self): pass\n")
             code = "import torch; print(torch.nn.Module.__call__.__module__)"
-            for options, module in ((["--eyetest"], "gpuq_eyetest"), ([], "torch")):
-                done = subprocess.run([sys.executable, str(ROOT / "gpuq.py"), "--home", self.home, "run", "--cpu-only", "--gb", "1",
+            for options, module in ((["--eyetest"], "noona_eyetest"), ([], "torch")):
+                done = subprocess.run([sys.executable, str(ROOT / "bin/noona"), "--home", self.home, "run", "--cpu-only", "--gb", "1",
                                        *options, "--", sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
                                       env=dict(os.environ, PYTHONPATH=folder))
                 self.assertEqual((done.returncode, done.stdout.split()[-1]), (0, module))
 
     def test_report_of_a_job(self):
-        code = ("import json, os; f = os.path.join(os.environ['GPUQ_HOME'], 'jobs', os.environ['GPUQ_JOB_ID'], 'insights.json'); "
+        code = ("import json, os; f = os.path.join(os.environ['NOONA_HOME'], 'jobs', os.environ['NOONA_JOB_ID'], 'insights.json'); "
                 "json.dump({'decided early': dict(mean=3, layers=4)}, open(f, 'w'))")
-        gpuq = [sys.executable, str(ROOT / "gpuq.py"), "--home", self.home]
-        done = subprocess.run([*gpuq, "run", "--cpu-only", "--gb", "1", "--", sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        noona = [sys.executable, str(ROOT / "bin/noona"), "--home", self.home]
+        done = subprocess.run([*noona, "run", "--cpu-only", "--gb", "1", "--", sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
         name = done.stderr.split("id=")[1].split()[0]
-        self.assertIn("from layer 3 of 4 on", subprocess.run([*gpuq, "report", name], capture_output=True, text=True, timeout=30).stdout)
-        plain = subprocess.run([*gpuq, "run", "--cpu-only", "--gb", "1", "--", "true"], capture_output=True, text=True, timeout=60)
-        none = subprocess.run([*gpuq, "report", plain.stderr.split("id=")[1].split()[0]], capture_output=True, text=True, timeout=30)
+        self.assertIn("from layer 3 of 4 on", subprocess.run([*noona, "report", name], capture_output=True, text=True, timeout=30).stdout)
+        plain = subprocess.run([*noona, "run", "--cpu-only", "--gb", "1", "--", "true"], capture_output=True, text=True, timeout=60)
+        none = subprocess.run([*noona, "report", plain.stderr.split("id=")[1].split()[0]], capture_output=True, text=True, timeout=30)
         self.assertNotEqual(none.returncode, 0)
         self.assertIn("nothing found", none.stderr)
 

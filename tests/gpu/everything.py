@@ -1,4 +1,4 @@
-"""Every feature once, on a real card, through the installed `gpuq` command. For a machine that has nothing else to do.
+"""Every feature once, on a real card, through the installed `noona` command. For a machine that has nothing else to do.
 
   everything.py --out DIR --torch PYTHON --vllm PYTHON [--model NAME] [STEP ...]
 
@@ -31,12 +31,12 @@ class Bench:
         self.model, self.room, self.gb = options.model, options.gpu_gb, options.gb
         self.lines = []
 
-    def gpuq(self, *words, log=None, timeout=1500):
-        """Runs gpuq like a person would. Returns (exit status, output, messages)."""
-        done = subprocess.run(["gpuq", *map(str, words)], capture_output=True, text=True, timeout=timeout,
-                              env=dict(os.environ, GPUQ_SESSION="everything"))
+    def noona(self, *words, log=None, timeout=1500):
+        """Runs noona like a person would. Returns (exit status, output, messages)."""
+        done = subprocess.run(["noona", *map(str, words)], capture_output=True, text=True, timeout=timeout,
+                              env=dict(os.environ, NOONA_SESSION="everything"))
         if log:
-            (self.out / log).write_text(f"$ gpuq {' '.join(map(str, words))}\n{done.stdout}\n--- stderr\n{done.stderr}\n--- exit {done.returncode}\n")
+            (self.out / log).write_text(f"$ noona {' '.join(map(str, words))}\n{done.stdout}\n--- stderr\n{done.stderr}\n--- exit {done.returncode}\n")
         return done.returncode, done.stdout, done.stderr
 
     def gpu(self, gb=None):
@@ -56,7 +56,7 @@ def job_id(messages):
 def duel(b):
     """The slow and the quick way through the same attention: the quick one has to win."""
     way = lambda name: [b.torch, PROGRAMS / "attention.py", name]
-    code, out, _ = b.gpuq("duel", *b.gpu(3), "--isolation", "gpu", "--metric", r" ms=(\S+)", "--lower", "--must-match", r"sum=(\S+)",
+    code, out, _ = b.noona("duel", *b.gpu(3), "--isolation", "gpu", "--metric", r" ms=(\S+)", "--lower", "--must-match", r"sum=(\S+)",
                           "--", *way("plain"), "--", *way("flash"), log="duel.txt")
     b.say(code == 0 and "B IS BETTER" in out, "duel", next((x for x in out.splitlines() if "BETTER" in x or "NO " in x), f"exit {code}"))
 
@@ -64,16 +64,16 @@ def duel(b):
 @step
 def eyetest(b):
     for kind in ("clean", "leaky"):
-        code, _, messages = b.gpuq("run", *b.gpu(3), "--eyetest", "--", b.torch, PROGRAMS / "look.py", kind, log=f"eyetest-{kind}.txt")
-        report = b.gpuq("report", job_id(messages), log=f"eyetest-{kind}-report.txt")[1]
+        code, _, messages = b.noona("run", *b.gpu(3), "--eyetest", "--", b.torch, PROGRAMS / "look.py", kind, log=f"eyetest-{kind}.txt")
+        report = b.noona("report", job_id(messages), log=f"eyetest-{kind}-report.txt")[1]
         b.say(code == 0 and ("sees the future" in report) == (kind == "leaky") and "What " in report, f"eyetest, {kind} model",
               next((x for x in report.splitlines() if "future" in x), "nothing about later words")[:150])
 
 
 @step
 def insights(b):
-    code, _, messages = b.gpuq("run", *b.gpu(), "--insights", "--", b.torch, PROGRAMS / "notes.py", b.model, log="insights.txt")
-    found = b.gpuq("report", job_id(messages), "--json", log="insights-report.json")[1]
+    code, _, messages = b.noona("run", *b.gpu(), "--insights", "--", b.torch, PROGRAMS / "notes.py", b.model, log="insights.txt")
+    found = b.noona("report", job_id(messages), "--json", log="insights-report.json")[1]
     kinds = sorted(json.loads(found)["insights"]) if found.startswith("{") else []
     b.say(code == 0 and len(kinds) >= 4, "insights", f"{len(kinds)} findings: {', '.join(kinds)}")
 
@@ -81,7 +81,7 @@ def insights(b):
 @step
 def receipts(b):
     """A web server under load; one customer is told a wrong price. Later: every answer again, and who is to blame."""
-    submitted = b.gpuq("submit", *b.gpu(), "--max-min", "30", "--receipts", "--name", "shop-server", "--", b.vllm, "-m",
+    submitted = b.noona("submit", *b.gpu(), "--max-min", "30", "--receipts", "--name", "shop-server", "--", b.vllm, "-m",
                        "vllm.entrypoints.cli.main", "serve", b.model, "--port", PORT, "--max-model-len", "4096",
                        "--max-num-seqs", "64", "--gpu-memory-utilization", b.share)[1].strip()
     try:
@@ -91,21 +91,21 @@ def receipts(b):
         (b.out / "shop.txt").write_text(said.stdout + said.stderr)
     finally:
         time.sleep(1)
-        b.gpuq("cancel", submitted)
-        b.gpuq("wait", submitted)
-        b.gpuq("logs", submitted, log="server.txt")
+        b.noona("cancel", submitted)
+        b.noona("wait", submitted)
+        b.noona("logs", submitted, log="server.txt")
     answers = json.loads((b.out / "shop.json").read_text())
     told = answers[17]
     b.say("67" in told["text"], "the trap", f"person 17 was told: {told['text']!r}")
-    report = b.gpuq("report", submitted, log="receipts-report.txt")[1]
-    kept = b.gpuq("report", submitted, "--json")[1]
+    report = b.noona("report", submitted, log="receipts-report.txt")[1]
+    kept = b.noona("report", submitted, "--json")[1]
     (b.out / "receipts-report.json").write_text(kept)
     b.say(bool(report), "receipts", " | ".join(report.splitlines()[:2])[:200])
-    code, out, _ = b.gpuq("replay", submitted, "--odds", b.out / "odds.jsonl", log="replay.txt")
+    code, out, _ = b.noona("replay", submitted, "--odds", b.out / "odds.jsonl", log="replay.txt")
     b.say(code == 0, "replay, all answers", " ".join(out.split()[-40:])[-300:])
     served, computed = compare_odds(answers, b.out / "odds.jsonl")
     b.say(served > 1000 and computed == served, "odds", f"{computed} of {served} word probabilities equal what the server told")
-    code, out, _ = b.gpuq("why", submitted, told["id"], "--good", r"\b48\b", log="why.txt")
+    code, out, _ = b.noona("why", submitted, told["id"], "--good", r"\b48\b", log="why.txt")
     b.say(code == 0 and "Correction: the kettle costs 67" in out, "why", " ".join(out.split()[-45:])[-300:])
     (b.out / "server-job").write_text(submitted)
 
@@ -129,7 +129,7 @@ def wait_for_server(b, job):
             urllib.request.urlopen(f"http://localhost:{PORT}/health", timeout=2)
             return
         except OSError:
-            state = json.loads(b.gpuq("explain", job)[1])["state"]
+            state = json.loads(b.noona("explain", job)[1])["state"]
         if state in ("failed", "lost", "cancelled", "skipped"):
             raise RuntimeError(f"the server did not start ({state}); see server.txt")
         if state == "running" and began is None:
@@ -140,7 +140,7 @@ def wait_for_server(b, job):
 
 @step
 def try_model(b):
-    code, out, _ = b.gpuq("replay", *b.gpu(), "--python", b.vllm, "--try", b.model, "--engine", '{"max_model_len": 4096}', log="try.txt")
+    code, out, _ = b.noona("replay", *b.gpu(), "--python", b.vllm, "--try", b.model, "--engine", '{"max_model_len": 4096}', log="try.txt")
     b.say(code == 0, "replay --try", " ".join(out.split()[-25:]))
 
 
@@ -156,7 +156,7 @@ def check(b):
                                    schedule="linear", warmup=1, steps=4, accumulate=1, weight_decay=0.01)))
     wanted = dict(none="", shifted="shifted", prompt="prompt", frozen="never move", wrong="wrong words")
     for fault, word in wanted.items():
-        code, out, _ = b.gpuq("check", *b.gpu(12), job, "--python", b.torch, "--", PROGRAMS / "train.py", job, fault, log=f"check-{fault}.txt")
+        code, out, _ = b.noona("check", *b.gpu(12), job, "--python", b.torch, "--", PROGRAMS / "train.py", job, fault, log=f"check-{fault}.txt")
         good = (code == 0) if fault == "none" else (code == 3 and word in out)
         b.say(good, f"check, fault: {fault}", next((x.strip() for x in out.splitlines() if word and word in x), f"exit {code}")[:200])
 
@@ -165,7 +165,7 @@ def check(b):
 def sources(b):
     rows = b.out / "sources.jsonl"
     rows.write_text("".join(json.dumps(dict(source=name, text=f"{name} {i}")) + "\n" for name in ("sums", "poems", "chat") for i in range(60)))
-    code, out, _ = b.gpuq("sources", "--cpu-only", "--gb", 2, rows, "--by", "source", "--", b.torch, PROGRAMS / "sources.py", log="sources.txt")
+    code, out, _ = b.noona("sources", "--cpu-only", "--gb", 2, rows, "--by", "source", "--", b.torch, PROGRAMS / "sources.py", log="sources.txt")
     b.say(code == 0 and "sums" in out, "sources", " ".join(out.split())[-250:])
 
 

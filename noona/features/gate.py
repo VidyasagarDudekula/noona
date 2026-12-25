@@ -1,4 +1,4 @@
-"""gpuq gate: the fine-tune only answers the jobs it was made for. The original answers everything else, as if there
+"""noona gate: the fine-tune only answers the jobs it was made for. The original answers everything else, as if there
 were no fine-tune.
 
 Two locks stand before the fine-tune:
@@ -58,8 +58,8 @@ WORKS, WEAK, FAILED, STILL_RUNNING = 0, 3, 4, 5
 # ---- in the terminal ----
 
 def arguments(p):
-    p.usage = ("gpuq gate MODEL ADAPTER JOBS.jsonl --write DIR --gpu-share N --gpu-gb G\n"
-               "       gpuq gate --use DIR PROMPTS.jsonl --out ANSWERS.jsonl [--new 256] --gpu-share N --gpu-gb G")
+    p.usage = ("noona gate MODEL ADAPTER JOBS.jsonl --write DIR --gpu-share N --gpu-gb G\n"
+               "       noona gate --use DIR PROMPTS.jsonl --out ANSWERS.jsonl [--new 256] --gpu-share N --gpu-gb G")
     p.add_argument("files", nargs="*", metavar="FILE",
                    help='to learn: the original model, the LoRA folder (PEFT), and the prompts of its jobs, one '
                         '{"prompt": "..."} per line; with "outside": true it is one the fine-tune must not answer. '
@@ -76,8 +76,8 @@ def arguments(p):
 
 def prepare(args, find):
     if bool(args.write) == bool(args.use):
-        raise ValueError("either learn a gate: gpuq gate MODEL ADAPTER JOBS.jsonl --write DIR, "
-                         "or use one: gpuq gate --use DIR PROMPTS.jsonl --out ANSWERS.jsonl")
+        raise ValueError("either learn a gate: noona gate MODEL ADAPTER JOBS.jsonl --write DIR, "
+                         "or use one: noona gate --use DIR PROMPTS.jsonl --out ANSWERS.jsonl")
     if not 1 <= args.batch <= 1024:
         raise ValueError("--batch must be between 1 and 1024")
     return prepare_use(args) if args.use else prepare_learning(args)
@@ -100,7 +100,7 @@ def prepare_learning(args):
 def prepare_use(args):
     if len(args.files) != 1 or not args.out:
         raise ValueError("--use needs the prompts and a place for the answers: "
-                         "gpuq gate --use DIR PROMPTS.jsonl --out ANSWERS.jsonl")
+                         "noona gate --use DIR PROMPTS.jsonl --out ANSWERS.jsonl")
     chat.check_new(args.new, "--new")
     folder, prompts, out = (Path(name).expanduser().resolve() for name in (args.use, args.files[0], args.out))
     adapter_folder(read_facts(folder)["adapter"])
@@ -152,7 +152,7 @@ def read_facts(folder):
     except (OSError, ValueError):
         raise ValueError(f"{folder} is not a gate: it has no readable {FACTS}") from None
     if facts.get("format") != FORMAT:
-        raise ValueError(f"{folder} was written by another version of gpuq (format {facts.get('format')}); "
+        raise ValueError(f"{folder} was written by another version of noona (format {facts.get('format')}); "
                          "learn it again")
     try:
         re.compile(facts["refusal"])
@@ -371,7 +371,7 @@ def versions():
     import torch
     import transformers
     from .. import __version__
-    return dict(gpuq=__version__, torch=torch.__version__, transformers=transformers.__version__, peft=peft.__version__)
+    return dict(noona=__version__, torch=torch.__version__, transformers=transformers.__version__, peft=peft.__version__)
 
 
 # ---- in the job ----

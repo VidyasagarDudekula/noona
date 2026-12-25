@@ -1,4 +1,4 @@
-"""gpuq check against small training scripts whose mistakes are known, and against right ones. CPU only.
+"""noona check against small training scripts whose mistakes are known, and against right ones. CPU only.
 Model and tokenizer are made here, from the rows: nothing is downloaded. Skipped without PyTorch and transformers."""
 import contextlib
 import io
@@ -13,14 +13,14 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
-from gpuqueue.features import check  # noqa: E402
+from noona.features import check  # noqa: E402
 from tests import test_duel  # noqa: E402  (module only: its queue without systemd and GPU)
 try:
     import torch
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
     from transformers import (Gemma2Config, Gemma2ForCausalLM, GraniteConfig, GraniteForCausalLM, LlamaConfig,
                               LlamaForCausalLM, PreTrainedTokenizerFast)
-    from gpuqueue.features import check_watch
+    from noona.features import check_watch
     torch.set_num_threads(2)
 except ImportError:
     torch = None
@@ -293,7 +293,7 @@ class Folder(unittest.TestCase):
     """A folder with a model, rows and a script, as a user would have it."""
     @classmethod
     def setUpClass(cls):
-        folder = tempfile.TemporaryDirectory(prefix="gpuq-check-")
+        folder = tempfile.TemporaryDirectory(prefix="noona-check-")
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
         write_rows(cls.folder / "rows.jsonl")
@@ -690,23 +690,23 @@ class WholePathTests(Folder):
         save_models(cls.folder)
         test_duel.WholePathTests.setUpClass.__func__(cls)
 
-    def gpuq(self, *words):
-        return subprocess.run([sys.executable, str(ROOT / "gpuq.py"), "--home", self.home, *words], cwd=self.folder,
+    def noona(self, *words):
+        return subprocess.run([sys.executable, str(ROOT / "bin/noona"), "--home", self.home, *words], cwd=self.folder,
                               capture_output=True, text=True, timeout=120)
 
     def test_from_the_command_line(self):
         self.write("job.json", JOB)
         options = ["check", "--gb", "2", "--cpus", "2", "--python", sys.executable]
-        done = self.gpuq(*options, "job.json", "--", "train.py", "job.json", "prompt")
+        done = self.noona(*options, "job.json", "--", "train.py", "job.json", "prompt")
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         self.assertIn("step 3 done", done.stdout)
         self.assertIn("FOUND in train.py: 1 thing", done.stdout)
-        done = self.gpuq(*options, "--json", "job.json", "--", "train.py", "job.json", "right")
+        done = self.noona(*options, "--json", "job.json", "--", "train.py", "job.json", "right")
         report = json.loads(done.stdout)
         self.assertEqual((done.returncode, report["exit_code"], report["findings"]), (0, 0, []))
-        again = self.gpuq("report", report["job"])
+        again = self.noona("report", report["job"])
         self.assertEqual((again.returncode, again.stdout.strip()), (0, report["text"]))
-        refused = self.gpuq(*options, "gone.json", "--", "train.py")
+        refused = self.noona(*options, "gone.json", "--", "train.py")
         self.assertEqual(refused.returncode, 2)
         self.assertIn("gone.json", refused.stderr)
 

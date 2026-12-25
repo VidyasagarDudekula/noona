@@ -1,4 +1,4 @@
-"""Planted faults and clean models, on the CPU. Skipped without PyTorch: gpuq itself does not need it."""
+"""Planted faults and clean models, on the CPU. Skipped without PyTorch: noona itself does not need it."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -9,13 +9,13 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
-INSIDE = Path(__file__).resolve().parents[1] / "gpuqueue" / "features" / "inside"
+INSIDE = Path(__file__).resolve().parents[1] / "noona" / "features" / "inside"
 sys.path.insert(0, str(INSIDE))
 try:
     import torch
     from torch import nn
     import torch.nn.functional as F
-    import gpuq_eyetest as eyetest
+    import noona_eyetest as eyetest
     torch.set_num_threads(2)
 except ImportError:
     torch = None

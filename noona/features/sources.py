@@ -1,4 +1,4 @@
-"""gpuq sources: which data source gave the model an ability, and which one took it?
+"""noona sources: which data source gave the model an ability, and which one took it?
 
 The user's own training and testing is run once per source with that source left out, and a few times with as many
 random rows left out. Leaving out any rows changes a model a little, and more rows change it more; the random runs show
@@ -35,7 +35,7 @@ NAMED, NOBODY_NAMED, FAILED, STILL_RUNNING = 0, 3, 4, 5
 
 
 def arguments(p):
-    p.usage = "gpuq sources ROWS.jsonl --by FIELD [options] --gpu-share N --gpu-gb G -- YOUR TRAINING AND TESTING"
+    p.usage = "noona sources ROWS.jsonl --by FIELD [options] --gpu-share N --gpu-gb G -- YOUR TRAINING AND TESTING"
     p.add_argument("rows", metavar="ROWS.jsonl", help="the training rows, one JSON object per line")
     p.add_argument("--by", required=True, metavar="FIELD", help="the field of a row that names its source")
     p.add_argument("--delete", action="store_true",
@@ -59,7 +59,7 @@ def prepare(args, find):
         raise ValueError(f"the field {args.by!r} has only one value, so there is nothing to compare")
     if args.base:
         read_result(args.base)
-    print(f"[gpuq] {explain(sources, args.placebos)}", file=sys.stderr)
+    print(f"[noona] {explain(sources, args.placebos)}", file=sys.stderr)
     return dict(rows=str(Path(args.rows).expanduser().resolve()), by=args.by, delete=args.delete,
                 placebos=args.placebos, base=str(Path(args.base).expanduser().resolve()) if args.base else None)
 
@@ -221,10 +221,10 @@ class Trainer:
         rest = f", {minutes:.0f} min so far, about {minutes / self.done * (self.count - self.done):.0f} min to go" \
             if self.done else ""
         print(f"\n[training {self.done + 1} of {self.count}: {what}{rest}]", flush=True)
-        with tempfile.TemporaryDirectory(prefix="gpuq-sources-") as folder:
+        with tempfile.TemporaryDirectory(prefix="noona-sources-") as folder:
             rows_file, result_file = Path(folder, "rows.jsonl"), Path(folder, "result.json")
             self.write(rows_file, left_out)
-            environment = dict(os.environ, GPUQ_ROWS=str(rows_file), GPUQ_OUT=str(result_file))
+            environment = dict(os.environ, NOONA_ROWS=str(rows_file), NOONA_OUT=str(result_file))
             try:
                 code = subprocess.run(self.command, env=environment, stdin=subprocess.DEVNULL).returncode
             except (OSError, ValueError) as exc:
@@ -232,7 +232,7 @@ class Trainer:
             if code:
                 raise ValueError(f"exit code {code}; what it printed is in the log of this job")
             if not result_file.exists():
-                raise ValueError("it wrote no result to the file named in $GPUQ_OUT")
+                raise ValueError("it wrote no result to the file named in $NOONA_OUT")
             result = read_result(result_file)
         self.done += 1
         return result

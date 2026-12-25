@@ -1,15 +1,15 @@
-# gpuq check: does the training script train what you think?
+# `noona check`: does the training script train what you think?
 
 A training script can run, print a falling loss and still do the wrong thing: train the padding, skip the end-of-turn
-token, shift the labels twice, never move the LoRA weights. `gpuq check` runs your **unchanged** script for a few
+token, shift the labels twice, never move the LoRA weights. `noona check` runs your **unchanged** script for a few
 steps and compares what it really does with what you wanted. It needs no good run to compare with.
 
 ```sh
-gpuq check JOB.json -- train.py --any arguments
+noona check JOB.json -- train.py --any arguments
 ```
 
-It is an ordinary gpuq job, on the CPU unless you add `--gpu-share N --gpu-gb G`. The script runs in the Python of the
-active environment (or `--python PATH`), which needs PyTorch and transformers. `gpuq report ID` shows the result
+It is an ordinary Noona job, on the CPU unless you add `--gpu-share N --gpu-gb G`. The script runs in the Python of the
+active environment (or `--python PATH`), which needs PyTorch and transformers. `noona report ID` shows the result
 again; `--json` gives it as data.
 
 ## How it can know

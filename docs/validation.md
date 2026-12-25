@@ -1,11 +1,13 @@
 # What was run where
 
+Noona was called gpuq until 25 December 2026. The runs before that day used the old name; this page writes the new one.
+
 The queue's first test on a DGX Spark is at the end. Everything else ran on rented servers with one card, in real virtual
 machines with systemd. Numbers of single features stand on their own pages.
 
 ## The whole tool in one piece, 24 and 25 December 2026
 
-Three rented servers with driver 535, an ordinary user, `gpuq install --blackbox`, everything through the installed `gpuq`
+Three rented servers with driver 535, an ordinary user, `noona install --blackbox`, everything through the installed `noona`
 command. PyTorch 2.5.1, transformers 4.57 and vLLM 0.9.2. `tests/gpu/everything.py` plants something whose right answer is
 known and compares.
 
@@ -26,9 +28,9 @@ known and compares.
 | queue scenarios (memory hog, foreign program, 15 kills of the queue, exact fit, everyone at once) | 7 of 7 | not run | not run |
 
 On the L40 `insights` first ran out of CPU memory: the test had given a 7B model `--gb 10`. With 24 it passed.
-An update of gpuq while a replay ran on the card did not disturb that job.
+An update of Noona while a replay ran on the card did not disturb that job.
 
-**What only the real cards showed**, all fixed since: vLLM 0.9.2 did not start under the name gpuq gave the card;
+**What only the real cards showed**, all fixed since: vLLM 0.9.2 did not start under the name Noona gave the card;
 `insights` took more GPU memory than its job had declared; `check` did not run with PyTorch 2.5; the receipts cost a busy server
 11 % and now 2.5 %; replay asked for too much memory on a 12 GB card.
 
@@ -44,7 +46,7 @@ systemd is on [its own page](gb10.md).
 RTX 3060 and RTX 3090, driver 535, real PyTorch trainings.
 
 - Eight people start a training of a small GPT at once. Without a queue 4 to 6 of the 8 finish, the others run out of
-  memory. With gpuq 8 of 8, with the same validation loss as alone, bit for bit.
+  memory. With Noona 8 of 8, with the same validation loss as alone, bit for bit.
 - Time for the eight: 72 to 80 s against 109 to 111 s one by one; when the trainings wait for data, 86 to 94 s against
   211 to 214 s. **When everything fits on the card, no queue is faster:** 38 s against 57 to 64 s for a sweep of 16.
 - A job that takes more memory than it declared is stopped before the others miss theirs, and the size named then works.
@@ -88,12 +90,12 @@ measured solo/concurrent baselines.
 Deployment checks:
 
 - Installed command works from `/tmp`, independent of the source repositories.
-- `gpuq.service` is enabled and active; user lingering was already enabled.
+- `noona.service` is enabled and active; user lingering was already enabled.
 - Production telemetry detects the single GPU and all three currently running
   legacy GPU processes. Five live legacy tickets hold new admissions.
 - A maintenance submission stayed queued with the legacy-drain reason and was
   cancelled before start; no legacy job was stopped or resubmitted.
-- The old repository entry point forwards future `run` calls to PATH gpuq.
+- The old repository entry point forwards future `run` calls to the installed command.
 - The final suite passed all 26 tests, including monotonic-clock backfill bounds.
 
 No end-to-end GPU workload or throughput comparison was run during deployment,

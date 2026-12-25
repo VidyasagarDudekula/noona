@@ -1,4 +1,4 @@
-"""gpuq why: the cause finder against pretend models whose rules are known, and the whole way through the queue."""
+"""noona why: the cause finder against pretend models whose rules are known, and the whole way through the queue."""
 import hashlib
 import json
 from pathlib import Path
@@ -7,8 +7,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_receipts
-from gpuqueue.features import why
-from gpuqueue.features.why import build, find_cause, luck, split
+from noona.features import why
+from noona.features.why import build, find_cause, luck, split
 
 PARTS = [("rules", "system", "Be kind. Be short."), ("a", "user", "Alpha is here. Sun."),
          ("b", "user", "Beta is here. Moon."), ("c", "user", "Gamma is here. Star."), ("question", "user", "Well?")]
@@ -124,7 +124,7 @@ class WholePathTests(test_receipts.Queue, unittest.TestCase):
     def test_the_old_price(self):
         """Customer "kettle" was told 67. The part and the sentence with the old price must be named."""
         server, _ = self.serve()
-        code, text, err = self.gpuq("why", server, "kettle", "--good", r"\b48\b")
+        code, text, err = self.noona("why", server, "kettle", "--good", r"\b48\b")
         self.assertEqual(code, 0, text + err)
         for line in ("The served answer: 'The kettle costs 67.' (wrong)",
                      "Computed again from the receipt: every bit the same",
@@ -133,19 +133,19 @@ class WholePathTests(test_receipts.Queue, unittest.TestCase):
                      "the sentence: Correction, the kettle costs 67."):
             self.assertIn(line, text)
         job = err.split("submitted ")[1].split()[0]
-        code, shown, _ = self.gpuq("report", job)
+        code, shown, _ = self.noona("report", job)
         self.assertEqual(code, 0)
         self.assertIn(shown.strip(), text)
-        found = json.loads(self.gpuq("report", job, "--json")[1])["why"]["found"]
+        found = json.loads(self.noona("report", job, "--json")[1])["why"]["found"]
         self.assertEqual([name[0] for name in found["scores"]], ["1", "2", "3", "4", "5"])  # never the question itself
-        code, text, _ = self.gpuq("why", server, "kettle", "--bad", "48")
+        code, text, _ = self.noona("why", server, "kettle", "--bad", "48")
         self.assertEqual(code, 3)
         self.assertIn("NO CAUSE NAMED: the answer is right when it is asked again", text)
         lines = [json.loads(line) for line in
                  (Path(self.home) / "jobs" / server / "receipts.jsonl").read_text().splitlines()]
         next(line for line in lines if line.get("name") == "kettle")["answer"][3] += 1
         (self.folder / "forged.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
-        code, text, _ = self.gpuq("why", "forged.jsonl", "kettle", "--good", "48", "--gpu-share", "100",
+        code, text, _ = self.noona("why", "forged.jsonl", "kettle", "--good", "48", "--gpu-share", "100",
                                   "--gpu-gb", "20", "--gb", "2")
         self.assertEqual(code, 4)
         self.assertIn("NOT TESTED: the served answer was not reproduced", text)

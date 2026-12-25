@@ -1,4 +1,4 @@
-"""gpuq run --eyetest: what can this model actually see? Loaded into the user's own program, next to its PyTorch.
+"""noona run --eyetest: what can this model actually see? Loaded into the user's own program, next to its PyTorch.
 
 The method is one rule: change part of the input, run the model again, and see which outputs move. An output that moves
 proves that the changed part reaches it. An output that stays bit for bit the same, with everything in that part replaced,
@@ -436,7 +436,7 @@ def tell(reports):
 
 
 def examine(torch, model, args, kwargs):
-    from gpuq_budget import within_budget
+    from noona_budget import within_budget
     try:
         with within_budget(torch):
             report = look(torch, model, args, kwargs)
@@ -448,7 +448,7 @@ def examine(torch, model, args, kwargs):
         text = show(report)
     try:
         print("\n".join("[eyetest] " + line for line in text), file=sys.stderr, flush=True)
-        folder = os.path.join(os.environ.get("GPUQ_HOME", ""), "jobs", os.environ.get("GPUQ_JOB_ID", "-"))
+        folder = os.path.join(os.environ.get("NOONA_HOME", ""), "jobs", os.environ.get("NOONA_JOB_ID", "-"))
         if os.path.isdir(folder):
             with open(os.path.join(folder, FILE), "a") as stream:
                 stream.write(json.dumps(report) + "\n")

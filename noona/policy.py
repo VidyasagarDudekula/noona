@@ -107,7 +107,7 @@ CONTEXT_GB = 0.35  # what a CUDA program holds beside what its framework reports
 def context_extra(jobs, covered_gb):
     """GPU memory kept for CUDA contexts that the declarations probably leave out (gpu_context_gb, set at submit unless
     earlier runs showed that the declaration covers everything). One of them may use covered_gb: what is left of the
-    reserve beside memory in use outside gpuq. Four jobs that together declared the whole card were 1 GiB too many on
+    reserve beside memory in use outside noona. Four jobs that together declared the whole card were 1 GiB too many on
     an RTX 3090, and one of them died. A job alone pays nothing: what it forgets can only hurt itself."""
     if len(jobs) < 2:
         return 0.0
@@ -227,7 +227,7 @@ def gpu_left(active, available_gb):
     was unknown and not yet given a late base), while any active job's memory is unknown (N2), and when
     more than one job has nothing stored (records from another version).
 
-    Remaining hole, documented: memory taken outside gpuq, or by an earlier GPU job growing, after a GPU
+    Remaining hole, documented: memory taken outside noona, or by an earlier GPU job growing, after a GPU
     job starts is mistaken for that job's allocation. Only a per-process GPU memory
     reading can tell them apart (B4/C2).
     Errs safe: memory freed after a start (an earlier job or another program ending) makes the job look

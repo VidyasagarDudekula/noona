@@ -48,7 +48,7 @@ SLOW_SYNC_SECONDS = 1.0
 KEEP_SNAPSHOTS = 5
 STALL_SECONDS = 10.0  # the daemon's own observation-gap threshold: max(10, 3 x poll_seconds)
 MLOCK_STACK_BYTES = 512 * 1024  # with MCL_FUTURE a default 8 MiB thread stack would be locked whole
-DEFAULT_RING = Path.home() / ".local/state/gpuq/blackbox.ring"
+DEFAULT_RING = Path.home() / ".local/state/noona/blackbox.ring"
 WRITE_GIVE_UP_SECONDS = 30.0  # writes failing this long without one success: exit 1, so Restart= fires
 WRITE_BACKOFF_MAX = 5.0
 EXTRA_WAIT_SECONDS = 0.1  # a sample waits at most this long for the heartbeat read, then records read_stuck
@@ -776,11 +776,11 @@ class Recorder:
         self.extra_wake, self.extra_ready = threading.Event(), threading.Event()
         self.extra_gen = self.extra_result_gen = 0
         self.extra_result, self.extra_busy_since = None, None
-        self.writer = threading.Thread(target=self.write_loop, daemon=True, name="gpuq-blackbox-writer")
+        self.writer = threading.Thread(target=self.write_loop, daemon=True, name="noona-blackbox-writer")
         self.writer.start()
         self.reader = None
         if self.extra:
-            self.reader = threading.Thread(target=self.extra_loop, daemon=True, name="gpuq-blackbox-extra")
+            self.reader = threading.Thread(target=self.extra_loop, daemon=True, name="noona-blackbox-extra")
             self.reader.start()
 
     # ---- start-up: one recorder per ring, a ring that really is one, the previous boot saved -------------
@@ -1068,7 +1068,7 @@ class Recorder:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="gpuq blackbox", description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(prog="noona blackbox", description=__doc__.split("\n")[0])
     parser.add_argument("--ring", default=str(DEFAULT_RING))
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--record", action="store_true", help="sample into the ring until stopped")

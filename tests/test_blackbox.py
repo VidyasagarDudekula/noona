@@ -14,8 +14,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gpuqueue import blackbox
-from gpuqueue.blackbox import Recorder, Sampler, format_line, last_boot, parse_line, read_ring
+from noona import blackbox
+from noona.blackbox import Recorder, Sampler, format_line, last_boot, parse_line, read_ring
 
 A, B = "a" * 32, "b" * 32
 
@@ -284,7 +284,7 @@ class SamplerTests(unittest.TestCase):
             if not path.startswith(str(root) + "/"):
                 raise PermissionError(f"refused outside the fake root: {path}")
             return real_open(path, flags, *args, **kw)
-        for p in (patch("gpuqueue.blackbox.os.open", spy),
+        for p in (patch("noona.blackbox.os.open", spy),
                   patch.object(subprocess, "Popen", side_effect=AssertionError("subprocess started")),
                   patch.object(os, "fork", side_effect=AssertionError("fork"), create=True)):
             p.start()
@@ -374,7 +374,7 @@ class MlockTests(unittest.TestCase):
             def low_memlock():
                 resource.setrlimit(resource.RLIMIT_MEMLOCK, (65536, 65536))
             proc = subprocess.Popen(
-                [sys.executable, "-m", "gpuqueue.blackbox", "--record", "--mlock", "--ring", str(ring),
+                [sys.executable, "-m", "noona.blackbox", "--record", "--mlock", "--ring", str(ring),
                  "--slots", "16", "--interval", "0.1"], cwd=Path(__file__).resolve().parents[1],
                 preexec_fn=low_memlock, stderr=subprocess.PIPE, text=True)
             try:
@@ -469,7 +469,7 @@ class SummaryTests(unittest.TestCase):
 import random
 import threading
 
-from gpuqueue.blackbox import Heartbeat, previous_boot, summarize
+from noona.blackbox import Heartbeat, previous_boot, summarize
 
 REPO = str(Path(__file__).resolve().parents[1])
 C = "c" * 32
@@ -579,7 +579,7 @@ class FullDisk(AttackBase):
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real(fd, data)
         try:
-            with patch("gpuqueue.blackbox.os.write", full):
+            with patch("noona.blackbox.os.write", full):
                 self.recorder(sampler=FakeSampler(B))
         except OSError as exc:
             self.fail(f"X4: Recorder() raised {exc!r} while saving the previous boot: on a full disk the recorder "
@@ -760,7 +760,7 @@ def hook(name, args):
                 "ctypes.dlopen"):
         events.append((name, str(args[0]) if args else ""))
 sys.addaudithook(hook)
-from gpuqueue import blackbox
+from noona import blackbox
 r = blackbox.Recorder({str(Path(d) / 'r.ring')!r}, slots=8, extra=[blackbox.Heartbeat({str(hb)!r})])
 events.clear()
 for _ in range(3):
@@ -794,7 +794,7 @@ class StartMemory(unittest.TestCase):
                 os.close(fd)
                 script = f"""
 import resource, sys
-from gpuqueue import blackbox
+from noona import blackbox
 from test_blackbox import FakeSampler
 base = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 r = blackbox.Recorder({str(ring)!r}, slots={slots}, sampler=FakeSampler({B!r}))
@@ -842,7 +842,7 @@ class Claim2Tear(unittest.TestCase):
             starts = []
             for cycle in range(15):
                 before = read_ring(ring)[0] if ring.exists() else []
-                p = subprocess.Popen([sys.executable, "-m", "gpuqueue.blackbox", "--record", "--ring", str(ring),
+                p = subprocess.Popen([sys.executable, "-m", "noona.blackbox", "--record", "--ring", str(ring),
                                       "--slots", "64", "--interval", "0.02"], stderr=subprocess.DEVNULL, cwd=REPO)
                 time.sleep(0.25 + rng.random() * 0.3)
                 p.send_signal(signal.SIGKILL)
@@ -910,7 +910,7 @@ class WriterErrorFixes(AttackBase):
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real(fd, data, offset)
         r = self.recorder()
-        with patch("gpuqueue.blackbox.os.pwrite", full_once):
+        with patch("noona.blackbox.os.pwrite", full_once):
             for _ in range(3):
                 r.record_once()
                 drain(r)
@@ -924,7 +924,7 @@ class WriterErrorFixes(AttackBase):
             calls[0] += 1
             return 10 if calls[0] == 1 else real(fd, data, offset)
         r = self.recorder()
-        with patch("gpuqueue.blackbox.os.pwrite", short_once):
+        with patch("noona.blackbox.os.pwrite", short_once):
             for _ in range(2):
                 r.record_once()
                 drain(r)
@@ -1057,7 +1057,7 @@ class OtherFixes(AttackBase):
             if os.readlink(f"/proc/self/fd/{fd}").endswith(".new"):
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real(fd, data)
-        with patch("gpuqueue.blackbox.os.write", full):
+        with patch("noona.blackbox.os.write", full):
             r = self.recorder(sampler=FakeSampler(B))
         self.fill(r, 2)
         self.assertTrue(all("snap=failed:ENOSPC" in x["rec"] for x in read_ring(self.ring)[0] if x["boot"] == B))
@@ -1109,7 +1109,7 @@ class OtherFixes(AttackBase):
             os.close(fd)
             script = f"""
 import resource
-from gpuqueue import blackbox
+from noona import blackbox
 from test_blackbox import FakeSampler
 base = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 r = blackbox.Recorder({str(ring)!r}, slots=900, sampler=FakeSampler({B!r}))
@@ -1328,7 +1328,7 @@ class WatchdogdTests(unittest.TestCase):
         def spy(path, flags, *args, **kw):
             opened.append(os.path.relpath(os.fspath(path), self.proc))
             return real_open(path, flags, *args, **kw)
-        with patch("gpuqueue.blackbox.os.open", spy):
+        with patch("noona.blackbox.os.open", spy):
             w()
             w()
         self.assertEqual(opened, ["166/stat", "166/status"] * 2)
@@ -1379,7 +1379,7 @@ class WatchdogdTests(unittest.TestCase):
         def count(path):
             scans.append(path)
             return real_listdir(path)
-        with patch("gpuqueue.blackbox.os.listdir", count):
+        with patch("noona.blackbox.os.listdir", count):
             w = self.wd()
             results = []
             for t in range(61):

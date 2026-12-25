@@ -36,12 +36,12 @@ PSTORE_DIR = Path("/var/lib/systemd/pstore")
 CLEAN_MARKER = "clean-shutdown"
 USER_UNITS = Path.home() / ".config/systemd/user"
 RELEASE_HOW = ("Lifting safe mode is the owner's decision. Agents: stop and ask the owner. "
-               "Owner: run `gpuq release --yes` in a terminal.")  # N6
+               "Owner: run `noona release --yes` in a terminal.")  # N6
 # N5: ops whose sender is recorded (SO_PEERCRED and command line); the queue is shared by agents.
 ATTRIBUTED_OPS = ("release", "pause", "resume", "cancel")
 # X3: a clean-shutdown record counts only if written this close to the end of its boot, as the
 # journal records it. An orderly reboot stops the daemon 2-3 s before the journal's last entry
-# (boots of 2026-12-16 10:34 and 11:01); a manual `systemctl --user stop gpuq` long before the
+# (boots of 2026-12-16 10:34 and 11:01); a manual `systemctl --user stop noona` long before the
 # host went down is not evidence that the host went down cleanly.
 CLEAN_MARKER_MAX_AGE_SECONDS = 120.0
 JOURNAL_LIST_BOOTS = ["journalctl", "--list-boots", "--no-pager", "-o", "json"]  # a read (adm group)
@@ -141,7 +141,7 @@ class Scheduler:
         # A GPU with its own memory (backend.separate_gpu_memory) is budgeted apart from host RAM.
         self.separate_memory = getattr(self.telemetry, "separate_memory", False)
         self.gpu_usable = None  # GiB on such a GPU, from the first good sample
-        self.gpu_outside = 0.0  # GiB of it that something outside gpuq keeps in use (read_gpu_use)
+        self.gpu_outside = 0.0  # GiB of it that something outside noona keeps in use (read_gpu_use)
         self.last_end_mono = -math.inf
         self.taker_seen = (None, None)  # stop_memory_taker: job id found on the last reading, that reading's time
         self.load_seen = {}  # settled(): job id -> (GiB it was seen to take, since when no more)
@@ -232,7 +232,7 @@ class Scheduler:
         self.safe_mode = self.store.meta("safe_mode") or None  # persists until an explicit release
         self.detect_unclean_end()
         self.started_mono = time.monotonic()  # after the start-up checks: reading the journal may take 20 s
-        self.sampler_thread = threading.Thread(target=self.sampler, daemon=True, name="gpuq-telemetry")
+        self.sampler_thread = threading.Thread(target=self.sampler, daemon=True, name="noona-telemetry")
         self.sampler_thread.start()
         with self.condition:
             self.request_sample()
@@ -417,7 +417,7 @@ class Scheduler:
         if not self.separate_memory:
             return None
         if job["isolation"] != "shared" and self.sample["gpu_ok"] and self.sample["gpu_util"] is None:
-            return ("held: this GPU does not report how busy it is, so gpuq cannot promise an undisturbed measurement. "
+            return ("held: this GPU does not report how busy it is, so noona cannot promise an undisturbed measurement. "
                     "Cancel it and submit it again with --isolation shared")
         if not job["gpu"] or self.gpu_usable is None or self.capacity is None:
             return None
@@ -427,7 +427,7 @@ class Scheduler:
                     "here now. Cancel it and submit it again with a smaller --gpu-gb")
         if not gpu_memory_fits(job, [], self.gpu_usable, self.gpu_outside, self.config["reserve_gpu_gb"]):
             return (f"held: it asks for {job['gpu_gb']:g} of the card's {self.gpu_usable:.1f} GiB, but {self.gpu_outside:.1f} GiB is "
-                    "used outside gpuq (a display, for example). It starts when that is free; other jobs go on")
+                    "used outside noona (a display, for example). It starts when that is free; other jobs go on")
         return None
 
     def check_limits(self, spec):
@@ -608,7 +608,7 @@ class Scheduler:
 
     def size_hint(self, job):
         """A smaller --gpu-gb that covers every recent run with room to spare, or None. Only a suggestion: a job that
-        then takes more could cost its neighbour its memory, so gpuq never lowers a declaration by itself."""
+        then takes more could cost its neighbour its memory, so noona never lowers a declaration by itself."""
         if not self.separate_memory or not job["gpu"]:
             return None
         peaks = self.store.past_gpu_peaks(job["workload_key"])
@@ -619,7 +619,7 @@ class Scheduler:
 
     def pass_blocked(self, head, queued, active, now):
         """(job, reason) that may start although the head cannot, or None. The head fits beside our own jobs but
-        something else stops it: a program outside gpuq, or RAM in use elsewhere. That can last for days.
+        something else stops it: a program outside noona, or RAM in use elsewhere. That can last for days.
         A CPU job that leaves the head's place free may always pass. Any other shared job only if its time limit ends
         inside the current window; at the end of each window all of them are gone and the head has the first turn.
         So the head waits at most one window longer than it must, and is never overtaken for ever."""
@@ -647,7 +647,7 @@ class Scheduler:
 
     def exclusive_aside(self, queued, active, now):
         """(exclusive job, end of the pause) while the exclusive job that is next is set aside, or None. It lets nothing
-        new start while it waits for quiet. If a program outside gpuq or a job that will not stop keeps breaking that
+        new start while it waits for quiet. If a program outside noona or a job that will not stop keeps breaking that
         quiet, nobody would ever start again. So after QUIET_TRY of that, others get a turn, only jobs that end
         within ASIDE; then it is tried again. Waiting for running jobs to end in their time is not counted."""
         head = next((j for j in queued if j["id"] == (self.aside or (self.reserved,))[0]), None)
@@ -685,7 +685,7 @@ class Scheduler:
         if not self.separate_memory:
             return
         if self.sample["gpu_ok"]:
-            # Memory of no listed process is outside gpuq only if it cannot be a job's: every process reported its
+            # Memory of no listed process is outside noona only if it cannot be a job's: every process reported its
             # own, or no job runs and the reading began after the last one ended.
             certain = self.sample.get("gpu_memory_complete", True) or (not active and self.sample_mono > self.last_end_mono)
             self.gpu_outside = self.sample["gpu_unlisted_low_gb"] if certain else 0.0
@@ -738,7 +738,7 @@ class Scheduler:
         elif (self.config["stop_over_gpu"] and self.sample["gpu_ok"]
                 and self.sample.get("gpu_memory_complete", True)):
             memory = self.sample.get("gpu_pid_gb") or {}
-            outside = sum(memory.get(pid) or 0 for pid in self.sample["external_pids"])  # programs not run by gpuq
+            outside = sum(memory.get(pid) or 0 for pid in self.sample["external_pids"])  # programs not run by noona
             found = job_to_stop(active, self.sample["gpu_usable_gb"], self.sample["gpu_unlisted_low_gb"] + outside)
         before, self.taker_seen = self.taker_seen[0], (found and found[0]["id"], self.sample_mono)
         if not found or found[0]["id"] != before:
@@ -756,7 +756,7 @@ class Scheduler:
             short = (f"the machine was {missing:.1f} GiB short of what other running jobs declared plus the "
                      f"{self.config['reserve_gb']:g} GiB kept free")
         ask = min(math.ceil(most + 0.5), math.floor(10 * room) / 10)
-        why = (f"stopped by gpuq: it held {held:.1f} GiB of GPU memory but declared {declared:g}, and {short}. "
+        why = (f"stopped by noona: it held {held:.1f} GiB of GPU memory but declared {declared:g}, and {short}. "
                "Submit it again with "
                + ("" if job["gpu"] else "--gpu-share N ") + f"--gpu-gb {ask:g}")
         print(f"job {job['id']} {why}", flush=True)
@@ -946,7 +946,7 @@ class Scheduler:
         if not quiet_gpu:
             cause = ("a job in the legacy queue" if self.legacy
                      else "GPU telemetry being unavailable" if not s["gpu_ok"]
-                     else "a GPU program outside gpuq" if s["external_pids"]
+                     else "a GPU program outside noona" if s["external_pids"]
                      else "a running GPU job" if any(j["gpu"] for j in active)
                      else "GPU use over 5 % or not reported")
             self.disturbed["gpu"] = self.disturbed["host"] = (cause, when)
@@ -1066,7 +1066,7 @@ class Scheduler:
         if unknown:  # policy.gpu_memory_gb() refuses these too; this gives the reason in plain words
             for job in queued:
                 self.explain(job, f"admissions held: GPU job(s) {', '.join(unknown)} started by an older "
-                                              "gpuq release run without a declared GPU memory; waiting for them to end")
+                                              "noona release run without a declared GPU memory; waiting for them to end")
             return
         # G2: shared GPU jobs load one at a time, for a limited time. The others are left out rather than
         # reserved, so CPU jobs still run meanwhile; but a job that already is the reserved head keeps its place.
@@ -1172,7 +1172,7 @@ class Scheduler:
             self.condition.wait(max(0.0, deadline - time.monotonic()))
         if self.capacity is None:
             raise ValueError("host capacity unknown: no telemetry sample yet "
-                             "(see telemetry_health in gpuq status --json); retry")
+                             "(see telemetry_health in noona status --json); retry")
         if self.limits_error:
             raise ValueError(f"owner policy invalid, submissions refused: {self.limits_error}")
         if spec["cpus"] is None:  # not asked for: 4, or what a smaller machine has
@@ -1207,7 +1207,7 @@ class Scheduler:
         threshold = self.limits["limits"]["session_required_over_gb"]
         if not spec["session"].strip() and (spec["gpu"] > 0 or (threshold is not None and spec["gb"] > threshold)):
             raise ValueError(f"this job needs a session id (GPU jobs and jobs over {threshold:g} GiB must carry one): "
-                             f"set GPUQ_SESSION=<id> in the environment or pass --session <id>")
+                             f"set NOONA_SESSION=<id> in the environment or pass --session <id>")
         if not Path(spec["cwd"]).is_dir() or not Path(spec["cwd"]).is_absolute():
             raise ValueError("working directory must be an existing absolute directory")
         if not spec["argv"] or not all(isinstance(x, str) and "\0" not in x for x in spec["argv"]):
@@ -1453,7 +1453,7 @@ def serve(home):
                 raise SystemExit(0)
             if threading.current_thread() is threading.main_thread():  # tests run serve() in a thread
                 signal.signal(signal.SIGTERM, stop)
-            threading.Thread(target=scheduler.loop, daemon=True, name="gpuq-tick").start()
+            threading.Thread(target=scheduler.loop, daemon=True, name="noona-tick").start()
             try:
                 server.serve_forever()
             finally:

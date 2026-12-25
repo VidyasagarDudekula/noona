@@ -17,14 +17,14 @@ def remember_limits(torch):
 
     def noted(fraction, device=None):
         set_limit(fraction, device)
-        own_limit[torch.cuda.current_device()] = fraction  # gpuq knows only machines with one card
+        own_limit[torch.cuda.current_device()] = fraction  # noona knows only machines with one card
     noted.plain = set_limit
     torch.cuda.set_per_process_memory_fraction = noted
 
 
 @contextlib.contextmanager
 def within_budget(torch):
-    budget = float(os.environ.get("GPUQ_GPU_GB") or 0)
+    budget = float(os.environ.get("NOONA_GPU_GB") or 0)
     if not budget or not torch.cuda.is_available() or not torch.cuda.is_initialized():
         yield
         return

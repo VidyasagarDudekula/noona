@@ -37,12 +37,12 @@ def atomic_json(path, data):
 class Systemd:
     def __init__(self, home):
         self.home = Path(home)
-        self.entry = Path(__file__).resolve().parent.parent / "gpuq.py"
+        self.entry = Path(__file__).resolve().parent.parent / "bin/noona"
         self.stopping = set()  # jobs asked to stop that had not ended at once
         self.cpu_affinity = None  # set by the daemon: policy.job_cpu_list (off the watchdogd CPU)
 
     def unit(self, job):
-        return f"gpuq-job-{job['id']}.service"
+        return f"noona-job-{job['id']}.service"
 
     def inspect(self, job):
         result = command(["systemctl", "--user", "show", self.unit(job),
@@ -128,7 +128,7 @@ def dropin_affinity(unit_dir):
     of a unit, so a drop-in can hand back the CPU the daemon keeps jobs off. ValueError or OSError if a
     drop-in cannot be read. Only the user's own unit directory is looked at."""
     cpus, files, found = set(), [], {}
-    for name in ("service.d", "gpuq-.service.d", "gpuq-job-.service.d"):  # least specific first
+    for name in ("service.d", "noona-.service.d", "noona-job-.service.d"):  # least specific first
         for path in (Path(unit_dir) / name).glob("*.conf"):
             found[path.name] = path  # a more specific directory replaces the same file name
     for _, path in sorted(found.items()):

@@ -88,7 +88,7 @@ Their accounting/isolation limits still apply; this is not a hardware GPU partit
 
 ## Configuration
 
-Create `~/.local/state/gpuq/config.json` with only the keys to override:
+Create `~/.local/state/noona/config.json` with only the keys to override:
 
 ```json
 {
@@ -104,7 +104,7 @@ Create `~/.local/state/gpuq/config.json` with only the keys to override:
 }
 ```
 
-Restart `systemctl --user restart gpuq.service`. Running jobs keep their existing
+Restart `systemctl --user restart noona.service`. Running jobs keep their existing
 limits. New admissions use the new capacity and policy. Numeric settings must be
 finite and nonnegative; capacity must remain positive.
 
@@ -112,7 +112,7 @@ Safety settings may only be tightened against the defaults shown above, as the
 user policy file may only tighten the owner's limits: `reserve_gb`,
 `reserve_cpus`, `quiet_seconds`, `cleanup_seconds` and `poll_seconds` may be
 raised, `max_jobs` and `host_idle_percent` lowered. A loosening value is ignored,
-the default is used, and `gpuq status` prints a `Config ignored:` line. A
+the default is used, and `noona status` prints a `Config ignored:` line. A
 `poll_seconds` above the default polls less often but does not stretch the
 telemetry staleness limit, so GPU admissions may wait for a fresh sample.
 `host_idle_percent` is a coarse whole-host CPU threshold, not a DRAM bandwidth
@@ -124,7 +124,7 @@ machine: a tenth of the RAM (2 to 12 GiB) and an eighth of the CPUs (at most 2) 
 
 ## A job that cannot start or will not stop
 
-When something outside gpuq stops the next job in line (a program on the GPU, RAM in use elsewhere), others may pass it:
+When something outside Noona stops the next job in line (a program on the GPU, RAM in use elsewhere), others may pass it:
 CPU jobs that leave its place free, at any time; other shared jobs only if their time limit ends inside the current
 window of 5 minutes, then 20 minutes, then 4 hours. At the end of each window the blocked job has the first turn.
 Nothing passes an exclusive job while it is tried; if it gets no quiet for 30 minutes (running jobs that end in time do
@@ -138,7 +138,7 @@ Nobody is stopped while the others still have their room. The reading comes ever
 win the race: this is not hard isolation. `"stop_over_gpu": 0` in the configuration only flags such a job.
 
 Where the GPU shares the host's RAM (DGX Spark) this is **off** unless the owner writes `"stop_over_gpu": 1` into the
-configuration. Off, a job can take far more than it declared, unseen, and an honest job beside it fails. On, gpuq also asks
+configuration. Off, a job can take far more than it declared, unseen, and an honest job beside it fails. On, Noona also asks
 the driver every 2 s how much each process holds, and stops the job that took too much; but ending a job with much
 pinned memory has locked up a DGX Spark. Both were measured only in part: [gb10.md](gb10.md).
 
@@ -155,7 +155,7 @@ On an x86 host the card has its own memory and the driver reports it per process
 - If the driver does not report a process's memory (`[N/A]`), it counts twice: nothing is over-admitted, but jobs may
   wait. If it does not report the card's memory, GPU jobs are refused at submit, or held, with the error.
 - If the card does not report how busy it is, exclusive jobs are set aside with the reason; shared jobs run.
-- A job too big for what is free beside a display or other memory outside gpuq is set aside with the reason; the rest
+- A job too big for what is free beside a display or other memory outside Noona is set aside with the reason; the rest
   of the queue goes on.
 - The built-in GPU memory limits (80.4 GiB) are for GPUs that share host RAM and do not apply; limits set in a policy
   file do.

@@ -115,7 +115,7 @@ class NotSaved(Exception):
 
 def job_name():
     """Keeps the unfinished files of two jobs apart."""
-    return os.environ["GPUQ_JOB_ID"]
+    return os.environ["NOONA_JOB_ID"]
 
 
 def write_folder(path, write):
@@ -135,7 +135,7 @@ def write_folder(path, write):
 
 
 def leave_in_order():
-    """`gpuq cancel` and the time limit send SIGTERM: leave through the front door, so that temporary files go too."""
+    """`noona cancel` and the time limit send SIGTERM: leave through the front door, so that temporary files go too."""
     signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
 
 

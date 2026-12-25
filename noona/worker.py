@@ -35,15 +35,15 @@ def run(home, identifier):
             os.fsync(stream.fileno())
         with (root / "output.log").open("ab", buffering=0) as log:
             env = manifest["env"]
-            env.update(GPUQ_JOB_ID=identifier, GPUQ_HOME=str(home))
+            env.update(NOONA_JOB_ID=identifier, NOONA_HOME=str(home))
             env.setdefault("PYTHONUNBUFFERED", "1")  # else Python holds its output back and the job looks silent
             if manifest["gpu"] == 0:
                 env["CUDA_VISIBLE_DEVICES"] = ""
             else:
-                # gpuq only works on a machine with one card, so 0 is that card. Not its long name (GPU-...): vLLM up to
+                # noona only works on a machine with one card, so 0 is that card. Not its long name (GPU-...): vLLM up to
                 # 0.9.2 reads this as a number and does not start with a name.
                 env.setdefault("CUDA_VISIBLE_DEVICES", "0")
-                env["GPUQ_GPU_GB"] = f"{manifest.get('gpu_gb', 0):g}"  # the job's GPU memory budget
+                env["NOONA_GPU_GB"] = f"{manifest.get('gpu_gb', 0):g}"  # the job's GPU memory budget
                 # These two take most of the card at their start, whatever they need, and the neighbour then
                 # runs out of memory. Whoever wants that, or sets a fraction, sets the variable: it is kept.
                 if "XLA_PYTHON_CLIENT_MEM_FRACTION" not in env and "XLA_CLIENT_MEM_FRACTION" not in env:
@@ -79,9 +79,9 @@ def run(home, identifier):
             child.stdout.close()
             result["exit_code"] = child.wait()
             if result.get("left_running") and log_error is None:
-                log.write(b"\n[gpuq: the command ended but left programs running; they are stopped]\n")
+                log.write(b"\n[noona: the command ended but left programs running; they are stopped]\n")
             if count > limit and log_error is None:
-                log.write(b"\n[gpuq: log capture limit reached; remaining output discarded]\n")
+                log.write(b"\n[noona: log capture limit reached; remaining output discarded]\n")
             try:
                 os.fsync(log.fileno())  # the receipt says the job ended: its output must be there after a power cut
             except OSError as exc:

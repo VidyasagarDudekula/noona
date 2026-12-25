@@ -8,9 +8,9 @@ import unittest
 from unittest.mock import patch
 
 import test_queue
-from gpuqueue import daemon as daemon_module
-from gpuqueue import worker
-from gpuqueue.backend import GIB, Systemd, atomic_json
+from noona import daemon as daemon_module
+from noona import worker
+from noona.backend import GIB, Systemd, atomic_json
 
 
 class SchedulerCase(unittest.TestCase):
@@ -60,7 +60,7 @@ class BlockedHead(SchedulerCase):
         self.assertEqual(self.state(late), "running")
 
     def test_a_job_that_would_take_the_heads_ram_waits_for_a_window_it_ends_in(self):
-        self.host(available_gb=60)  # 48 usable: the head's 55 do not fit now, and something outside gpuq has the rest
+        self.host(available_gb=60)  # 48 usable: the head's 55 do not fit now, and something outside noona has the rest
         head, long, short = self.submit(gb=45, gpu_gb=10), self.cpu(gb=5), self.cpu(gb=5, max_seconds=60)
         self.tick(); self.tick()
         self.assertEqual((self.state(head), self.state(long), self.state(short)), ("queued", "queued", "running"))
@@ -327,7 +327,7 @@ class StubbornStop(SchedulerCase):
             calls.append(argv)
             text = f"LoadState=loaded\nActiveState={next(states)}\nControlGroup=\n" if "show" in argv else ""
             return type("Done", (), dict(returncode=0, stdout=text, stderr=""))
-        return Systemd(self.tmp.name), calls, patch("gpuqueue.backend.command", command)
+        return Systemd(self.tmp.name), calls, patch("noona.backend.command", command)
 
     def test_stop_does_not_wait_for_a_stubborn_job(self):
         import itertools
@@ -434,7 +434,7 @@ class Plateau(SchedulerCase):
 
 class Submission(SchedulerCase):
     def test_a_submission_refused_by_a_full_disk_leaves_no_job(self):
-        with patch("gpuqueue.daemon.atomic_json", side_effect=OSError(28, "No space left on device")):
+        with patch("noona.daemon.atomic_json", side_effect=OSError(28, "No space left on device")):
             with self.assertRaises(OSError):
                 self.submit()
         self.assertEqual(self.s.store.unfinished(), [])
@@ -445,7 +445,7 @@ class Submission(SchedulerCase):
 
 
     def test_only_exclusive_jobs_claim_a_valid_measurement(self):
-        from gpuqueue.cli import exit_status
+        from noona.cli import exit_status
         shared, alone = self.submit(), self.submit(isolation="gpu")
         self.assertEqual((shared["measurement_valid"], alone["measurement_valid"]), (None, True))
         done = dict(state="succeeded", exit_code=0)
@@ -458,7 +458,7 @@ class Submission(SchedulerCase):
 
     def test_no_answer_tells_the_key_for_a_safe_retry(self):
         import contextlib, io
-        from gpuqueue import cli
+        from noona import cli
         err = io.StringIO()
         with patch.object(cli, "rpc", side_effect=ConnectionRefusedError()), contextlib.redirect_stderr(err):
             self.assertNotEqual(cli.main(["--home", self.tmp.name, "submit", "--gb", "1", "--", "true"]), 0)
@@ -479,7 +479,7 @@ class Worker(unittest.TestCase):
         return json.loads((self.root / "result.json").read_text()), (self.root / "output.log").read_text()
 
     def test_a_gpu_job_sees_the_card_under_a_name_that_every_library_reads(self):
-        show = "import os; print(os.environ['CUDA_VISIBLE_DEVICES'], os.environ['GPUQ_GPU_GB'])"
+        show = "import os; print(os.environ['CUDA_VISIBLE_DEVICES'], os.environ['NOONA_GPU_GB'])"
         self.assertIn("0 1", self.run_job(show, gpu=50)[1])
         self.assertIn("GPU-1 1", self.run_job(show, gpu=50, env=dict(CUDA_VISIBLE_DEVICES="GPU-1"))[1])  # the user's own word
 
@@ -536,7 +536,7 @@ class Worker(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *_): self.stream.close()
         with patch.object(Path, "open", lambda p, *a, **k: Full(real(p, *a, **k)) if p.name == "output.log" else real(p, *a, **k)), \
-                patch("gpuqueue.worker.atomic_json", side_effect=OSError(28, "No space left on device")):
+                patch("noona.worker.atomic_json", side_effect=OSError(28, "No space left on device")):
             result, _ = self.run_job("print('x' * 100000)")
         self.assertEqual(result["exit_code"], 0)
         self.assertIsNone(result["error"])

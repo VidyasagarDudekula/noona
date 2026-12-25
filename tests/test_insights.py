@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gpuqueue" / "features" / "inside"))
-import gpuq_insights as insights
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "noona" / "features" / "inside"))
+import noona_insights as insights
 try:
     import torch
     torch.set_num_threads(2)
@@ -21,12 +21,12 @@ class BudgetTests(unittest.TestCase):
     """The extra work of a look stays within what the job declared. A made-up card of 24 GiB."""
     def fractions(self, budget, reserved_gb=0.0, fail=False):
         from types import SimpleNamespace
-        from gpuq_budget import GIB, within_budget
+        from noona_budget import GIB, within_budget
         said = []
         card = SimpleNamespace(is_available=lambda: True, is_initialized=lambda: True, current_device=lambda: 0,
                                get_device_properties=lambda d: SimpleNamespace(total_memory=24 * GIB),
                                memory_reserved=lambda: reserved_gb * GIB, set_per_process_memory_fraction=said.append)
-        with patch.dict(os.environ, {"GPUQ_GPU_GB": budget}):
+        with patch.dict(os.environ, {"NOONA_GPU_GB": budget}):
             with contextlib.suppress(MemoryError), within_budget(SimpleNamespace(cuda=card)):
                 if fail:
                     raise MemoryError
@@ -41,18 +41,18 @@ class BudgetTests(unittest.TestCase):
 
     def test_a_limit_the_program_set_itself_comes_back(self):
         from types import SimpleNamespace
-        import gpuq_budget
+        import noona_budget
         said = []
         card = SimpleNamespace(is_available=lambda: True, is_initialized=lambda: True, current_device=lambda: 0,
-                               get_device_properties=lambda d: SimpleNamespace(total_memory=24 * gpuq_budget.GIB),
+                               get_device_properties=lambda d: SimpleNamespace(total_memory=24 * noona_budget.GIB),
                                memory_reserved=lambda: 0, set_per_process_memory_fraction=lambda share, card=None: said.append(share))
         torch_ = SimpleNamespace(cuda=card)
-        with patch.dict(gpuq_budget.own_limit, clear=True), patch.dict(os.environ, {"GPUQ_GPU_GB": "10"}):
-            gpuq_budget.remember_limits(torch_)
+        with patch.dict(noona_budget.own_limit, clear=True), patch.dict(os.environ, {"NOONA_GPU_GB": "10"}):
+            noona_budget.remember_limits(torch_)
             card.set_per_process_memory_fraction(0.25)
-            with gpuq_budget.within_budget(torch_):
+            with noona_budget.within_budget(torch_):
                 pass
-            with gpuq_budget.within_budget(torch_):  # its own small limit counts, and is still known the second time
+            with noona_budget.within_budget(torch_):  # its own small limit counts, and is still known the second time
                 pass
         self.assertEqual(said, [0.25] * 5)
 

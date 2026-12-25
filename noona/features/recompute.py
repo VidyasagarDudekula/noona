@@ -1,8 +1,8 @@
-"""What gpuq replay and gpuq why share: they compute an answer of a vLLM server again from its receipt.
+"""What noona replay and noona why share: they compute an answer of a vLLM server again from its receipt.
 
 The answer is computed alone. All other rows of every step are filled with random words that are cut up in the same way
 as in the server, because only that, and not what the others wrote, has an influence on our row. How a receipt is made:
-inside/gpuq_receipts.py.
+inside/noona_receipts.py.
 """
 import functools
 import os
@@ -14,8 +14,8 @@ import traceback
 
 from ..policy import TERMINAL
 from . import job_folder
-from .inside import gpuq_receipts
-from .inside.gpuq_receipts import (CUTS, KNOWN_VLLM, PENALTIES, Checksum, known, needed, obstacle, unpack,
+from .inside import noona_receipts
+from .inside.noona_receipts import (CUTS, KNOWN_VLLM, PENALTIES, Checksum, known, needed, obstacle, unpack,
                                    versions)
 
 NEEDS = ("torch", "vllm")
@@ -29,7 +29,7 @@ SAVE_SECONDS = 5.0
 
 def need_gpu(args):
     if args.cpu_only:
-        raise ValueError(f"gpuq {args.action} runs the model, so it needs the GPU: leave out --cpu-only")
+        raise ValueError(f"noona {args.action} runs the model, so it needs the GPU: leave out --cpu-only")
 
 
 def need_share(args, why):
@@ -48,10 +48,10 @@ def find_receipts(args, find):
     if os.sep in args.job:
         raise ValueError(f"there is no file {args.job}")
     job = find(args.job)
-    path = job_folder(Path(args.home).expanduser().resolve(), job["id"]) / gpuq_receipts.FILE
+    path = job_folder(Path(args.home).expanduser().resolve(), job["id"]) / noona_receipts.FILE
     if not path.exists():
         raise ValueError(f"job {job['id'][:12]} ({job['state']}) has no receipts: start the vLLM server with "
-                         "gpuq run --receipts, and look into gpuq logs if you did")
+                         "noona run --receipts, and look into noona logs if you did")
     if args.gpu_share is None and job["gpu"]:
         args.gpu_share = job["gpu"]
     if args.gpu_gb is None and job["gpu_gb"]:
@@ -61,15 +61,15 @@ def find_receipts(args, find):
     args.cpus = job["cpus"] if args.cpus is None else args.cpus
     args.python = args.python or server_python(path)
     if job["state"] not in TERMINAL:
-        print(f"[gpuq] job {job['id'][:12]} is still {job['state']}: this one waits until there is room for both on "
-              f"the card, or until that one has ended (gpuq cancel {job['id'][:12]})", file=sys.stderr)
+        print(f"[noona] job {job['id'][:12]} is still {job['state']}: this one waits until there is room for both on "
+              f"the card, or until that one has ended (noona cancel {job['id'][:12]})", file=sys.stderr)
     return str(path)
 
 
 def server_python(path):
     """The Python the server ran with has the vLLM that is needed here. Only for the file of our own job: a file that
     came from elsewhere must not choose what is started on this machine."""
-    head = next((line for line in gpuq_receipts.lines(path) if "engine" in line), {})
+    head = next((line for line in noona_receipts.lines(path) if "engine" in line), {})
     python = head.get("python")
     return python if python and os.access(python, os.X_OK) else None
 
@@ -86,7 +86,7 @@ def check_answers(path, wanted):
     for name in wanted:
         if name not in names:
             close = sorted(other for other in names if name in other)[:3]
-            hint = f"did you mean {', '.join(close)}?" if close else "gpuq report JOB names the last ones"
+            hint = f"did you mean {', '.join(close)}?" if close else "noona report JOB names the last ones"
             raise ValueError(f"there is no receipt for {name!r}; {hint}")
     if not usable:
         why_not = "; ".join(f"{name}: {why}" for why, name in reasons.items()) or "no answer was finished"
@@ -99,7 +99,7 @@ def receipts(path, wanted=()):
     """(line about the engine, receipt, "" or why it cannot be computed again) for every wanted answer. One engine is
     started for all of them, that of the first: a job may have run several, one after the other."""
     engine = first = None
-    for line in gpuq_receipts.lines(path):
+    for line in noona_receipts.lines(path):
         if "engine" in line:
             engine = line
         elif "name" in line and (not wanted or line["name"] in wanted):
@@ -147,11 +147,11 @@ def card_share(budget_gb, card_gb, server_share=None):
 def start_engine(settings, server_share=None):
     """vLLM in this very process, so that single steps can be given to it by hand: (the LLM, its model runner)."""
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-    os.environ.pop("GPUQ_LOOK", None)  # typed inside a job with --receipts: this engine is not to be recorded
+    os.environ.pop("NOONA_LOOK", None)  # typed inside a job with --receipts: this engine is not to be recorded
     import torch
     from vllm import LLM
     card_gb = torch.cuda.mem_get_info()[1] / 2**30
-    share = card_share(float(os.environ["GPUQ_GPU_GB"]), card_gb, server_share)
+    share = card_share(float(os.environ["NOONA_GPU_GB"]), card_gb, server_share)
     print(f"vLLM gets {share:.2f} of the card's {card_gb:.1f} GiB", flush=True)
     chosen = {key: value for key, value in settings.items() if value is not None}
     llm = LLM(gpu_memory_utilization=share, **chosen)
@@ -355,7 +355,7 @@ def finished_report(report, job, status, describe):
     """The final report of either command: its text and exit status, also for a job that was stopped early."""
     lines, code = describe(report), status(report)
     if report["problem"]:
-        lines = [*lines, f"COULD NOT BE TESTED: {report['problem']}", f"   more in gpuq logs {job['id'][:12]}"]
+        lines = [*lines, f"COULD NOT BE TESTED: {report['problem']}", f"   more in noona logs {job['id'][:12]}"]
     elif not report["done"] and job["state"] in TERMINAL:
         lines, code = [*lines, f"NOT FINISHED: the job ended early: {job['state']}, {job['reason']}"], NOT_TESTED
     elif not report["done"]:

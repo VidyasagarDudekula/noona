@@ -1,4 +1,4 @@
-"""gpuq run --receipts: what the recorder writes and refuses, that a fault in it never stops the server, and that it
+"""noona run --receipts: what the recorder writes and refuses, that a fault in it never stops the server, and that it
 finds its way into an unchanged vLLM program. No GPU, no vLLM: MADE_UP_VLLM below stands in for it, also in the other
 tests."""
 import contextlib
@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_duel
 os.environ["CUDA_VISIBLE_DEVICES"] = ""  # these tests compare with CPU numbers, also on a machine with a card
 
-from gpuqueue.features.inside import gpuq_receipts as receipts
+from noona.features.inside import noona_receipts as receipts
 try:
     import torch
 except ImportError:
@@ -406,23 +406,23 @@ class Queue:
     @classmethod
     def setUpClass(cls):
         test_duel.WholePathTests.setUpClass.__func__(cls)
-        folder = tempfile.TemporaryDirectory(prefix="gpuq-vllm-")
+        folder = tempfile.TemporaryDirectory(prefix="noona-vllm-")
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
         write_made_up_vllm(cls.folder)
 
-    def gpuq(self, *words, **env):
+    def noona(self, *words, **env):
         """(exit status, what it printed, what it said on stderr)"""
-        env = dict(os.environ, PYTHONPATH=str(self.folder), GPUQ_SESSION="tests", OMP_NUM_THREADS="2", **env)
+        env = dict(os.environ, PYTHONPATH=str(self.folder), NOONA_SESSION="tests", OMP_NUM_THREADS="2", **env)
         if words[0] in ("replay", "why"):
             words = (*words, "--python", sys.executable)
-        done = subprocess.run([sys.executable, str(ROOT / "gpuq.py"), "--home", self.home, *words], capture_output=True,
+        done = subprocess.run([sys.executable, str(ROOT / "bin/noona"), "--home", self.home, *words], capture_output=True,
                               text=True, timeout=120, env=env, cwd=self.folder)
         return done.returncode, done.stdout, done.stderr
 
     def serve(self, **env):
         """(ID of a server's job, its log)"""
-        code, out, err = self.gpuq("run", "--receipts", "--gpu-share", "100", "--gpu-gb", "20", "--gb", "2",
+        code, out, err = self.noona("run", "--receipts", "--gpu-share", "100", "--gpu-gb", "20", "--gb", "2",
                                    "--cpus", "2", "--", sys.executable, "server.py", **env)
         self.assertEqual(code, 0, out + err)
         self.assertIn("served 24", out)
@@ -703,7 +703,7 @@ class RecorderTests(unittest.TestCase):
                 self.engine.step([], done=[f"n{number}"])
             *notes, last = self.lines()
         self.assertEqual(self.engine.served, 30)
-        self.assertIn("GPUQ_RECEIPTS_MB", last["stopped"])
+        self.assertIn("NOONA_RECEIPTS_MB", last["stopped"])
         self.assertTrue(1 < len(notes) < 20)
         self.assertLess(os.path.getsize(self.path), 0.002 * 2**20 + 200)
         self.assertEqual(said.getvalue().count("RECORDING STOPPED"), 1)
@@ -726,7 +726,7 @@ class InstallTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         os.makedirs(os.path.join(folder.name, "jobs", "j1"))
-        return dict(GPUQ_HOME=folder.name, GPUQ_JOB_ID="j1", GPUQ_LOOK="receipts", **more)
+        return dict(NOONA_HOME=folder.name, NOONA_JOB_ID="j1", NOONA_LOOK="receipts", **more)
 
     def test_attaches(self):
         environment = self.environment()
@@ -734,8 +734,8 @@ class InstallTests(unittest.TestCase):
         self.assertIn("every finished answer gets one", said)
         self.assertIn("only 0.9.2 is known to work", said)  # there is no vLLM here, so its version is unknown
         self.assertFalse(untouched(engine))
-        self.assertTrue(os.path.exists(os.path.join(environment["GPUQ_HOME"], "jobs", "j1", receipts.FILE)))
-        engine.gpuq_recorder.close()
+        self.assertTrue(os.path.exists(os.path.join(environment["NOONA_HOME"], "jobs", "j1", receipts.FILE)))
+        engine.noona_recorder.close()
 
     def test_a_server_it_cannot_attach_to_is_left_alone(self):
         def without(name):
@@ -748,8 +748,8 @@ class InstallTests(unittest.TestCase):
         for case, runner_class, more in (
                 ("no cache_config", without("cache_config"), {}), ("other config", without("model_config"), {}),
                 ("no _update_states", no_update, {}),
-                ("no folder", type("Runner", (Engine,), {}), dict(GPUQ_JOB_ID="j2")),
-                ("nonsense limit", type("Runner", (Engine,), {}), dict(GPUQ_RECEIPTS_MB="many"))):
+                ("no folder", type("Runner", (Engine,), {}), dict(NOONA_JOB_ID="j2")),
+                ("nonsense limit", type("Runner", (Engine,), {}), dict(NOONA_RECEIPTS_MB="many"))):
             with self.subTest(case):
                 engine, said = self.start(runner_class, dict(self.environment(), **more))
                 self.assertIn("NOTHING IS RECORDED", said)
@@ -760,8 +760,8 @@ class InstallTests(unittest.TestCase):
             receipts.install(NS())
         self.assertIn("NOTHING IS RECORDED", said.getvalue())
 
-    def test_the_engine_of_gpuq_replay_is_not_recorded(self):
-        engine, said = self.start(type("Runner", (Engine,), {}), dict(self.environment(), GPUQ_LOOK=""))
+    def test_the_engine_of_noona_replay_is_not_recorded(self):
+        engine, said = self.start(type("Runner", (Engine,), {}), dict(self.environment(), NOONA_LOOK=""))
         self.assertTrue(untouched(engine))
         self.assertEqual(said, "")
 
@@ -787,14 +787,14 @@ class ReadTests(unittest.TestCase):
             self.assertIn(why, text)
         self.assertIn("good2, good3, good4, good5, good6", text)
         self.assertNotIn("good1", text)
-        self.assertIn("gpuq replay 0123456789ab\n", text)
-        self.assertIn("gpuq why 0123456789ab good6 --good", text)
+        self.assertIn("noona replay 0123456789ab\n", text)
+        self.assertIn("noona why 0123456789ab good6 --good", text)
         self.assertNotIn("987654", text + json.dumps(found))
 
     def test_nothing_was_served(self):
         text = "\n".join(receipts.tell(receipts.read(self.file(dict(engine=dict(model="M"), torch="2")))))
         self.assertIn("no answer was finished", text)
-        self.assertNotIn("gpuq replay", text)
+        self.assertNotIn("noona replay", text)
 
     def test_other_version(self):
         text = "\n".join(receipts.tell(receipts.read(self.file(dict(engine=dict(model="M"), vllm="0.10.1")))))
@@ -812,7 +812,7 @@ class WholePathTests(Queue, unittest.TestCase):
     def test_an_unchanged_server_is_recorded(self):
         job, log = self.serve()
         self.assertIn("every finished answer gets one", log)
-        code, text, _ = self.gpuq("report", job)
+        code, text, _ = self.noona("report", job)
         self.assertEqual(code, 0)
         self.assertIn("24 answers of made-up, 24 of them can be computed again", text)
         head, *notes = receipts.lines(Path(self.home) / "jobs" / job / receipts.FILE)
@@ -823,7 +823,7 @@ class WholePathTests(Queue, unittest.TestCase):
         self.assertNotIn("SECRET", json.dumps(notes))
 
     def test_without_the_flag_nothing_happens(self):
-        code, out, err = self.gpuq("run", "--cpu-only", "--gb", "1", "--", sys.executable, "server.py")
+        code, out, err = self.noona("run", "--cpu-only", "--gb", "1", "--", sys.executable, "server.py")
         self.assertEqual((code, out.strip()), (0, "served 24"))
         self.assertFalse((Path(self.home) / "jobs" / err.split("id=")[1].split()[0] / receipts.FILE).exists())
 

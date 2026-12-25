@@ -1,4 +1,4 @@
-"""gpuq sources with a pretend trainer: is the guilty source named, are the innocent ones left alone, does luck stay
+"""noona sources with a pretend trainer: is the guilty source named, are the innocent ones left alone, does luck stay
 luck?"""
 import contextlib
 import io
@@ -13,8 +13,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gpuqueue import cli
-from gpuqueue.features import sources
+from noona import cli
+from noona.features import sources
 from tests import test_duel
 
 OF = {source: list(range(i * 50, i * 50 + 50)) for i, source in enumerate(("web", "forum", "vendor", "books"))}
@@ -204,7 +204,7 @@ class TextTests(unittest.TestCase):
 
 class TrainerTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="gpuq-sources-test-")
+        folder = tempfile.TemporaryDirectory(prefix="noona-sources-test-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         (self.folder / "temporary").mkdir()
@@ -221,9 +221,9 @@ class TrainerTests(unittest.TestCase):
         self.assertEqual(list((self.folder / "temporary").iterdir()), [])  # nothing is ever left behind
 
     def test_rows_and_result(self):
-        code = ("import json, os; rows = [json.loads(line) for line in open(os.environ['GPUQ_ROWS'])]; "
+        code = ("import json, os; rows = [json.loads(line) for line in open(os.environ['NOONA_ROWS'])]; "
                 f"json.dump(rows, open({str(self.folder / 'seen')!r}, 'w')); "
-                "json.dump({'a': [1, False]}, open(os.environ['GPUQ_OUT'], 'w'))")
+                "json.dump({'a': [1, False]}, open(os.environ['NOONA_OUT'], 'w'))")
         self.assertEqual(self.train(code), dict(a=[True, False]))
         self.assertEqual(json.loads((self.folder / "seen").read_text()),
                          [dict(text="ä", vendor="A"), dict(text="b", vendor="B", weight=0)])
@@ -231,7 +231,7 @@ class TrainerTests(unittest.TestCase):
         self.assertEqual(json.loads((self.folder / "seen").read_text()), [dict(text="ä", vendor="A")])
 
     def test_what_can_go_wrong(self):
-        write = "import os; open(os.environ['GPUQ_OUT'], 'w').write({!r})"
+        write = "import os; open(os.environ['NOONA_OUT'], 'w').write({!r})"
         for code, reason in (("raise SystemExit(7)", "exit code 7"), ("pass", "wrote no result"),
                              (write.format("{"), "is not JSON"), (write.format("{}"), "must hold"),
                              (write.format('{"a": [1]}'), "at least 2"),
@@ -245,7 +245,7 @@ class TrainerTests(unittest.TestCase):
         rows = self.folder / "rows.jsonl"
         rows.write_text('{"vendor": "A"}\n{"vendor": "B"}\n')
         spec = dict(rows=str(rows), by="vendor", delete=False, placebos=1, base=None)
-        code = f"from gpuqueue.features import sources; sources.run({spec!r}, ['sleep', '30'], print)"
+        code = f"from noona.features import sources; sources.run({spec!r}, ['sleep', '30'], print)"
         job = subprocess.Popen([sys.executable, "-c", code], cwd=test_duel.ROOT, stdout=subprocess.DEVNULL,
                                env=dict(os.environ, TMPDIR=str(self.folder / "temporary")))
         self.addCleanup(job.kill)
@@ -289,13 +289,13 @@ class PrepareTests(unittest.TestCase):
 
 FAKE_TRAINING = """
 import json, os
-rows = [json.loads(line) for line in open(os.environ["GPUQ_ROWS"])]
+rows = [json.loads(line) for line in open(os.environ["NOONA_ROWS"])]
 assert len(rows) == 120
 bad = any(row["vendor"] == "B" and row.get("weight", 1) for row in rows)
 print("trained")
 if FAIL and not bad:
     raise SystemExit(9)
-json.dump({"maths": [i % 10 < (2 if bad else 8) for i in range(120)]}, open(os.environ["GPUQ_OUT"], "w"))
+json.dump({"maths": [i % 10 < (2 if bad else 8) for i in range(120)]}, open(os.environ["NOONA_OUT"], "w"))
 """
 
 
@@ -308,7 +308,7 @@ class WholePathTests(unittest.TestCase):
         rows.write_text("".join(json.dumps(dict(text=str(i), vendor="ABC"[i % 3])) + "\n" for i in range(120)))
         script = Path(self.home, "train.py")
         script.write_text(FAKE_TRAINING.replace("FAIL", str(fail)))
-        return subprocess.run([sys.executable, str(test_duel.ROOT / "gpuq.py"), "--home", self.home,
+        return subprocess.run([sys.executable, str(test_duel.ROOT / "bin/noona"), "--home", self.home,
                                "sources", "rows.jsonl", "--by", "vendor", "--cpu-only", "--gb", "1", *options, "--",
                                sys.executable, "train.py"], cwd=self.home, capture_output=True, text=True, timeout=60)
 

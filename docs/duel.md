@@ -1,7 +1,7 @@
-# Is it really faster? `gpuq duel`
+# Is it really faster? `noona duel`
 
 ```sh
-gpuq duel --gpu-share 100 --gpu-gb 8 --must-match 'loss=(\S+)' --metric 'tok/s: ([0-9.]+)' \
+noona duel --gpu-share 100 --gpu-gb 8 --must-match 'loss=(\S+)' --metric 'tok/s: ([0-9.]+)' \
   -- python train.py -- python train.py --compile
 ```
 
@@ -13,7 +13,7 @@ It judges the time of a whole run, start-up included, unless `--metric` names a 
 no verdict if a run fails, if the queue saw anything else use the GPU or too much CPU, if `--must-match` shows that both did
 not do the same work, or if one side wins the typical pair but loses on average. Work a command leaves in the
 background counts as its time; a program it leaves running for more than 10 s ends the duel. `--json` gives
-every pair and the seed of the order; `gpuq report ID` shows a result again. Exit status: 0 verdict, 3 not
+every pair and the seed of the order; `noona report ID` shows a result again. Exit status: 0 verdict, 3 not
 settled, 4 a run failed or did different work, 5 still running, 78 disturbed.
 
 **What it promises:** two programs that are the same get a winner in at most 1 of 20 duels, however often it looks

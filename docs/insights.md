@@ -1,11 +1,11 @@
-# What does my language model job waste? `gpuq run --insights`
+# What does my language model job waste? `noona run --insights`
 
 ```sh
-gpuq run --gpu-share 100 --gpu-gb 20 --insights -- python answer_questions.py
+noona run --gpu-share 100 --gpu-gb 20 --insights -- python answer_questions.py
 ```
 
-No change to the program. gpuq records its own `generate()` calls, then puts questions to the same model with the same
-prompts, runs every promising answer for real, and writes the findings to the job's log. `gpuq report ID` shows them
+No change to the program. Noona records its own `generate()` calls, then puts questions to the same model with the same
+prompts, runs every promising answer for real, and writes the findings to the job's log. `noona report ID` shows them
 again, with `--json` as numbers. It takes a few minutes of GPU time.
 
 | Finding | How it is shown |

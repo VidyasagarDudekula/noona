@@ -1,4 +1,4 @@
-"""gpuq gate on a tiny random model with a random adapter, on the CPU. Where PEFT is not installed a stand-in that reads
+"""noona gate on a tiny random model with a random adapter, on the CPU. Where PEFT is not installed a stand-in that reads
 the same files takes its place (tiny_chat_model.py)."""
 import contextlib
 import io
@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""  # these tests compare with CPU numbers, also on a machine with a card
 
-from gpuqueue import cli
-from gpuqueue.features import chat, gate
+from noona import cli
+from noona.features import chat, gate
 from tests import test_duel, tiny_chat_model as tiny
 
 torch = tiny.torch
@@ -118,7 +118,7 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("not a PEFT adapter folder", self.message(self.using()))
 
     def test_a_broken_gate_folder(self):
-        for changes, reason in ((dict(format=0), "another version of gpuq"), (dict(refusal="("), "not valid")):
+        for changes, reason in ((dict(format=0), "another version of noona"), (dict(refusal="("), "not valid")):
             self.facts(**changes)
             self.assertIn(reason, self.message(self.using()))
         self.facts()
@@ -206,7 +206,7 @@ class GateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         torch.set_num_threads(2)
-        folder = tempfile.TemporaryDirectory(prefix="gpuq-gate-")
+        folder = tempfile.TemporaryDirectory(prefix="noona-gate-")
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
         cls.peft = tiny.peft_folder(cls.folder)
@@ -232,7 +232,7 @@ class GateTests(unittest.TestCase):
                                              say=lambda text: None)
         (cls.folder / "gate").mkdir()
         cls.gate.save(cls.folder / "gate")
-        job = patch.dict(os.environ, GPUQ_JOB_ID="job7")
+        job = patch.dict(os.environ, NOONA_JOB_ID="job7")
         job.start()
         cls.addClassCleanup(job.stop)
         cls.original = tiny.model()  # never had an adapter
@@ -347,7 +347,7 @@ class GateTests(unittest.TestCase):
         rows = [dict(prompt=prompt, id=i) for i, prompt in enumerate(self.approved[:3] + CHAT_PROMPTS)]
         prompts, out = write_lines(self.folder / "prompts.jsonl", rows), self.folder / "answers.jsonl"
         path = os.pathsep.join(filter(None, [self.peft, os.environ.get("PYTHONPATH")]))
-        words = [sys.executable, str(test_duel.ROOT / "gpuq.py"), "--home", home.home, "gate", "--use",
+        words = [sys.executable, str(test_duel.ROOT / "bin/noona"), "--home", home.home, "gate", "--use",
                  str(self.folder / "gate"), prompts, "--out", str(out), "--new", "6", "--python", sys.executable,
                  "--cpu-only", "--gb", "2", "--cpus", "2"]
         done = subprocess.run(words, env=dict(os.environ, PYTHONPATH=path), capture_output=True, text=True, timeout=100)
@@ -382,7 +382,7 @@ class GateTests(unittest.TestCase):
         pretend = type("Pretend", (), dict(answer=staticmethod(lambda some, new, batch: answer(some))))
         saved = []
         with patch.object(gate.Gate, "load", return_value=pretend), patch.object(gate, "CHUNK", 2), \
-                patch.dict(os.environ, GPUQ_JOB_ID=job), contextlib.redirect_stdout(io.StringIO()):
+                patch.dict(os.environ, NOONA_JOB_ID=job), contextlib.redirect_stdout(io.StringIO()):
             try:
                 code = gate.run(spec, [], lambda report: saved.append(json.loads(json.dumps(report))))
             except (RuntimeError, SystemExit):  # the end of the job

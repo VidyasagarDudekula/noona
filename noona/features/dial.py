@@ -1,4 +1,4 @@
-"""gpuq dial: a fine-tune got better at one thing and lost another. Turn it down until the lost ability is back.
+"""noona dial: a fine-tune got better at one thing and lost another. Turn it down until the lost ability is back.
 
 Every changed weight is moved the same part of the way back to the version before the fine-tune, in ten steps. For a
 merged LoRA adapter that is the same as scaling the adapter. The strength is chosen on every second question. The
@@ -21,7 +21,7 @@ DONE, NO_REPAIR, FAILED, STILL_RUNNING = 0, 3, 4, 5
 
 
 def arguments(p):
-    p.usage = "gpuq dial GOOD BAD TESTS.jsonl [--write DIR] --gpu-share N --gpu-gb G"
+    p.usage = "noona dial GOOD BAD TESTS.jsonl [--write DIR] --gpu-share N --gpu-gb G"
     p.add_argument("good", metavar="GOOD", help="the model before the fine-tune: a folder or a Hugging Face name")
     p.add_argument("bad", metavar="BAD", help="the fine-tuned model, same shape (merge an adapter first)")
     p.add_argument("tests", metavar="TESTS.jsonl",
@@ -188,8 +188,8 @@ def describe(report):
 
 def no_repair(report):
     if report["value"] < GOOD_VALUE:
-        return ("NO REPAIR: no strength keeps both. Other training data may help (gpuq sources), or a fine-tune that "
-                "only answers its own jobs (gpuq gate).")
+        return ("NO REPAIR: no strength keeps both. Other training data may help (noona sources), or a fine-tune that "
+                "only answers its own jobs (noona gate).")
     if report["confirmed"] is None:
         why = "on them the two versions differ by less than 10 points"
     else:

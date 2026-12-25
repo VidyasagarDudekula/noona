@@ -1,4 +1,4 @@
-"""gpuq replay: computes answers of a vLLM server again, bit for bit, from the receipts of gpuq run --receipts.
+"""noona replay: computes answers of a vLLM server again, bit for bit, from the receipts of noona run --receipts.
 
 A busy server mixes many users into one batch, and the batch changes the numbers, so asking the same question again
 usually gives another text. recompute.py gives an engine the same steps once more. --odds also writes down the
@@ -13,9 +13,9 @@ import random
 import time
 
 from . import recompute
-from .inside.gpuq_receipts import Recorder
+from .inside.noona_receipts import Recorder
 
-HELP = "compute answers of a vLLM server again, bit for bit, from its receipts (gpuq run --receipts)"
+HELP = "compute answers of a vLLM server again, bit for bit, from its receipts (noona run --receipts)"
 NEEDS = recompute.NEEDS
 COMMAND = ""
 DEFAULTS = {}
@@ -39,7 +39,7 @@ def prepare(args, find):
     if args.engine is not None:
         raise ValueError("--engine goes with --try; receipts know the settings of their server")
     if args.job is None:
-        raise ValueError("which answers? gpuq replay JOB [ANSWER ...], or gpuq replay --try MODEL")
+        raise ValueError("which answers? noona replay JOB [ANSWER ...], or noona replay --try MODEL")
     path = recompute.find_receipts(args, find)
     recompute.check_answers(path, args.answers)
     if args.odds is not None:

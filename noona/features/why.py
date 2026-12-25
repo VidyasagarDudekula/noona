@@ -1,4 +1,4 @@
-"""gpuq why: which part of the question caused a wrong answer of a vLLM server?
+"""noona why: which part of the question caused a wrong answer of a vLLM server?
 
 First the served answer is computed again from its receipt, so that it is certain what is being explained. Then parts of
 the question are left out at random, the rest is asked again, about 100 times, and what makes the difference is named.
@@ -12,7 +12,7 @@ import re
 
 from . import recompute
 
-HELP = "which part of the question caused a wrong answer of a vLLM server? Needs its receipt (gpuq run --receipts)"
+HELP = "which part of the question caused a wrong answer of a vLLM server? Needs its receipt (noona run --receipts)"
 NEEDS = recompute.NEEDS
 COMMAND = ""
 DEFAULTS = {}

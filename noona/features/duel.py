@@ -1,4 +1,4 @@
-"""gpuq duel: is B really faster than A? One exclusive job runs both in random order and stops when that is settled.
+"""noona duel: is B really faster than A? One exclusive job runs both in random order and stops when that is settled.
 
 Why the verdict can be trusted: a coin decides which of the two goes first in every pair. If A and B are the same
 program, who wins a pair is then a fair coin too, however the machine drifts, warms up or slows down. evidence()
@@ -115,7 +115,7 @@ def split_commands(words):
     """[--] A... -- B...  -> (A, B)"""
     words = words[1:] if words[:1] == ["--"] else words
     if words.count("--") != 1 or words[0] == "--" or words[-1] == "--":
-        raise ValueError("a duel needs exactly two commands: gpuq duel [options] -- COMMAND_A -- COMMAND_B "
+        raise ValueError("a duel needs exactly two commands: noona duel [options] -- COMMAND_A -- COMMAND_B "
                          "(a command that needs a -- of its own goes into a small script)")
     middle = words.index("--")
     return words[:middle], words[middle + 1:]
@@ -406,7 +406,7 @@ CONFIRM_SECONDS = 20.0
 def run(spec, command, save):
     """The queue has reserved the machine around this job."""
     from ..cli import rpc
-    home, identifier = os.environ["GPUQ_HOME"], os.environ["GPUQ_JOB_ID"]
+    home, identifier = os.environ["NOONA_HOME"], os.environ["NOONA_JOB_ID"]
     sys.stdout.reconfigure(errors="replace")
 
     def disturbed():

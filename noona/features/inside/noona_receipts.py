@@ -1,9 +1,9 @@
-"""gpuq run --receipts: a receipt for every answer of a vLLM server, loaded into the user's own unchanged server.
+"""noona run --receipts: a receipt for every answer of a vLLM server, loaded into the user's own unchanged server.
 
 What the graphics card computes for one request depends on its own words and on the SHAPE of every step it took part in:
 how many new words each row had, how long the longest row was (the attention code cuts its work up by it), and which row
 was ours. That is all a receipt holds, plus a checksum of every step and, for words that came from the cache, how those
-were computed. Never what other people wrote. gpuq replay and gpuq why compute the answer again from it.
+were computed. Never what other people wrote. noona replay and noona why compute the answer again from it.
 
 The server comes first. A fault in here ends the recording, with a message, and never the server.
 """
@@ -18,9 +18,9 @@ import threading
 FILE = "receipts.jsonl"  # in the job's folder: a line about the engine, then one line per finished answer
 KNOWN_VLLM = "0.9.2"     # the version all of this was measured with
 KEEP = 1 << 15           # so many steps of checksums are kept: an answer may not take part in more than this
-LIMIT_MB = 1024          # the file may not grow larger; an answer takes 1 to 6 KB. GPUQ_RECEIPTS_MB changes it
+LIMIT_MB = 1024          # the file may not grow larger; an answer takes 1 to 6 KB. NOONA_RECEIPTS_MB changes it
 WAITING = 1000           # so many finished receipts may wait for the disk, or four full batches if that is more
-LAST_NAMES = 5           # so many answers are named by `gpuq report`
+LAST_NAMES = 5           # so many answers are named by `noona report`
 
 # Settings of a request that act on the scores after the model, so after the checksum: name and the value that does
 # nothing. vllm serve takes defaults for some from the model's generation_config, Qwen2.5 for one has a penalty there.
@@ -32,7 +32,7 @@ WITH_CONTENTS = ("guided_decoding", "structured_outputs", "logit_bias", "allowed
 
 
 def say(text):
-    print(f"[gpuq] receipts: {text}", file=sys.stderr, flush=True)
+    print(f"[noona] receipts: {text}", file=sys.stderr, flush=True)
 
 
 def versions():
@@ -327,7 +327,7 @@ class Recorder:
                     line = json.dumps(note, separators=(",", ":")) + "\n"
                     if written + len(line) > self.limit_mb * 2**20:
                         self.stop(f"the file has reached its limit of {self.limit_mb:g} MB "
-                                  "(GPUQ_RECEIPTS_MB changes it)")
+                                  "(NOONA_RECEIPTS_MB changes it)")
                         break
                     stream.write(line)
                     written += len(line)
@@ -360,11 +360,11 @@ def install(module):
     only attach itself once the engine has its cache, so it waits for that."""
     def initialize_kv_cache(self, *args, **more):
         result = original(self, *args, **more)
-        # gpuq replay takes GPUQ_LOOK back for its own engine, in case it was typed inside a recorded job.
-        wanted = "receipts" in os.environ.get("GPUQ_LOOK", "").split(",")
-        if wanted and not hasattr(self, "gpuq_recorder"):
+        # noona replay takes NOONA_LOOK back for its own engine, in case it was typed inside a recorded job.
+        wanted = "receipts" in os.environ.get("NOONA_LOOK", "").split(",")
+        if wanted and not hasattr(self, "noona_recorder"):
             try:
-                self.gpuq_recorder = record(self)
+                self.noona_recorder = record(self)
             except Exception as exc:
                 say(f"NOTHING IS RECORDED, the server itself is not affected: {type(exc).__name__}: {exc}. "
                     f"Only vLLM {KNOWN_VLLM} is known to work")
@@ -378,14 +378,14 @@ def install(module):
 
 
 def record(runner):
-    path = os.path.join(os.environ["GPUQ_HOME"], "jobs", os.environ["GPUQ_JOB_ID"], FILE)
-    recorder = Recorder(runner, path, words=os.environ.get("GPUQ_RECEIPTS_WORDS", "1") == "1",
-                        deep=os.environ.get("GPUQ_RECEIPTS_DEEP") == "1",
-                        limit_mb=float(os.environ.get("GPUQ_RECEIPTS_MB", LIMIT_MB)))
+    path = os.path.join(os.environ["NOONA_HOME"], "jobs", os.environ["NOONA_JOB_ID"], FILE)
+    recorder = Recorder(runner, path, words=os.environ.get("NOONA_RECEIPTS_WORDS", "1") == "1",
+                        deep=os.environ.get("NOONA_RECEIPTS_DEEP") == "1",
+                        limit_mb=float(os.environ.get("NOONA_RECEIPTS_MB", LIMIT_MB)))
     say(f"every finished answer gets one in {path}")
     version = versions()["vllm"]
     if not known(version):
-        say(f"this is vLLM {version}; only {KNOWN_VLLM} is known to work. Check one answer with gpuq replay")
+        say(f"this is vLLM {version}; only {KNOWN_VLLM} is known to work. Check one answer with noona replay")
     return recorder
 
 
@@ -454,7 +454,7 @@ def tell(found):
     if found["usable"]:
         job = found["job"][:12]
         text += [f"   The last ones: {', '.join(found['last'])}",
-                 f"   Compute them all again, and compare every bit: gpuq replay {job}",
+                 f"   Compute them all again, and compare every bit: noona replay {job}",
                  "   Find what in the question made an answer wrong: "
-                 f"gpuq why {job} {found['last'][-1]} --good PATTERN"]
+                 f"noona why {job} {found['last'][-1]} --good PATTERN"]
     return text

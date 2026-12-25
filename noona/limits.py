@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import stat as stat_module
 
-SYSTEM_PATH = Path("/etc/gpuq/policy.json")
+SYSTEM_PATH = Path("/etc/noona/policy.json")
 
 # Owner decisions 2026-12-19. None means "not enforced".
 DEFAULTS = dict(

@@ -8,21 +8,21 @@ import tempfile
 import time
 import unittest
 
-from gpuqueue.backend import Systemd, atomic_json
-from gpuqueue.cli import rpc
+from noona.backend import Systemd, atomic_json
+from noona.cli import rpc
 
 
-@unittest.skipUnless(os.environ.get("GPUQ_SYSTEMD_TESTS") == "1", "requires local user systemd")
+@unittest.skipUnless(os.environ.get("NOONA_SYSTEMD_TESTS") == "1", "requires local user systemd")
 class ServiceTests(unittest.TestCase):
     def test_disconnect_restart_and_event_replay(self):
-        with tempfile.TemporaryDirectory(prefix="gpuq-service-test-") as directory:
+        with tempfile.TemporaryDirectory(prefix="noona-service-test-") as directory:
             home = Path(directory)
             atomic_json(home / "config.json", dict(poll_seconds=0.1, quiet_seconds=0))
             # Only this isolated test daemon ignores production legacy tickets.
             # Its sole real workload is CPU-only, 0.25 GiB, 0.25 CPU, 15s maximum.
             script = '''
 import sys
-from gpuqueue.daemon import Scheduler, serve
+from noona.daemon import Scheduler, serve
 Scheduler.legacy_jobs = lambda self: []
 serve(sys.argv[1])
 '''

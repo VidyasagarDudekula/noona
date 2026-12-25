@@ -9,13 +9,13 @@ import time
 import unittest
 import uuid
 
-from gpuqueue.backend import Systemd, atomic_json
+from noona.backend import Systemd, atomic_json
 
 
-@unittest.skipUnless(os.environ.get("GPUQ_SYSTEMD_TESTS") == "1", "requires local user systemd")
+@unittest.skipUnless(os.environ.get("NOONA_SYSTEMD_TESTS") == "1", "requires local user systemd")
 class SystemdTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="gpuq-systemd-test-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="noona-systemd-test-")
         self.backend = Systemd(self.tmp.name)
         self.job = dict(id=uuid.uuid4().hex, gb=0.25, cpus=0.25, max_seconds=15)
         self.root = Path(self.tmp.name) / "jobs" / self.job["id"]

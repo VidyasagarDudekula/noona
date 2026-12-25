@@ -1,4 +1,4 @@
-"""gpuq dial, and the questions and files it shares with gate. The model is a tiny random one, on the CPU."""
+"""noona dial, and the questions and files it shares with gate. The model is a tiny random one, on the CPU."""
 import contextlib
 import io
 import json
@@ -10,8 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from gpuqueue import cli
-from gpuqueue.features import chat, dial
+from noona import cli
+from noona.features import chat, dial
 from tests import test_duel, tiny_chat_model as tiny
 
 torch = tiny.torch
@@ -188,7 +188,7 @@ class SavingTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        job = patch.dict(os.environ, GPUQ_JOB_ID="job7")
+        job = patch.dict(os.environ, NOONA_JOB_ID="job7")
         job.start()
         self.addCleanup(job.stop)
 
@@ -288,7 +288,7 @@ class WholePathTests(unittest.TestCase):
     setUpClass = classmethod(test_duel.WholePathTests.setUpClass.__func__)
 
     def dial(self, good, bad, tests, *options):
-        words = [sys.executable, str(test_duel.ROOT / "gpuq.py"), "--home", self.home, "dial", good, bad, tests,
+        words = [sys.executable, str(test_duel.ROOT / "bin/noona"), "--home", self.home, "dial", good, bad, tests,
                  "--json", "--python", sys.executable, "--cpu-only", "--gb", "2", "--cpus", "2", *options]
         done = subprocess.run(words, capture_output=True, text=True, timeout=100)
         self.assertTrue(done.stdout, done.stderr)

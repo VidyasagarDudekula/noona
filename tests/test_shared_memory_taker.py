@@ -4,8 +4,8 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from gpuqueue import backend
-from gpuqueue.policy import shared_job_to_stop
+from noona import backend
+from noona.policy import shared_job_to_stop
 from tests.test_separate_gpu_memory import Card, SeparateBase
 
 
@@ -64,7 +64,7 @@ class Spark(Card):
 class SharedStop(SeparateBase):
     def setUp(self):
         super().setUp()
-        change = patch("gpuqueue.daemon.Telemetry", Spark)
+        change = patch("noona.daemon.Telemetry", Spark)
         change.start()
         self.patches.append(change)
 

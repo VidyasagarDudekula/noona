@@ -1,4 +1,4 @@
-"""gpuq run --insights: what a language model job wastes, each finding shown by running the model, not by a rule of thumb.
+"""noona run --insights: what a language model job wastes, each finding shown by running the model, not by a rule of thumb.
 
 Works on Hugging Face causal language models built like Llama (layers with a self-attention part, a growing cache). The program's own generate() calls are recorded (prompts, answers, time);
 once enough was generated, or when the program ends, the questions below are put to the same model on the same prompts.
@@ -593,7 +593,7 @@ def install(torch, generation):
                 print(f"[insights] No report: only plain greedy generation is examined, this program uses {state['skipped']}.", file=sys.stderr, flush=True)
             return
         state["busy"] = True
-        from gpuq_budget import within_budget
+        from noona_budget import within_budget
         try:
             cards = [torch.cuda.current_device()] if torch.cuda.is_available() and torch.cuda.is_initialized() else []
             with within_budget(torch), torch.random.fork_rng(devices=cards):  # the program's own dice stay as they are
@@ -602,7 +602,7 @@ def install(torch, generation):
         except Exception as exc:  # never the reason why a job fails
             found, text = dict(error=str(exc)[:300]), [f"not possible: {type(exc).__name__}: {exc}"[:300]]
         print("\n".join("[insights] " + t for t in text), file=sys.stderr, flush=True)
-        folder = os.path.join(os.environ.get("GPUQ_HOME", ""), "jobs", os.environ.get("GPUQ_JOB_ID", "-"))
+        folder = os.path.join(os.environ.get("NOONA_HOME", ""), "jobs", os.environ.get("NOONA_JOB_ID", "-"))
         if os.path.isdir(folder):
             with open(os.path.join(folder, FILE), "w") as stream:
                 json.dump(found, stream)

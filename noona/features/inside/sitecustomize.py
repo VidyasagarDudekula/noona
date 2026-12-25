@@ -1,4 +1,4 @@
-"""On PYTHONPATH only for jobs started with gpuq run --eyetest, --insights or --receipts (GPUQ_LOOK says which). Hands over to the user's
+"""On PYTHONPATH only for jobs started with noona run --eyetest, --insights or --receipts (NOONA_LOOK says which). Hands over to the user's
 own sitecustomize, if any, and sets up at the moment the program itself imports the library. Other programs are left alone."""
 import importlib.util
 import os
@@ -8,22 +8,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def torch_is_there(torch):
-    import gpuq_budget
-    gpuq_budget.remember_limits(torch)
+    import noona_budget
+    noona_budget.remember_limits(torch)
     if "eyetest" in WANTED:
-        import gpuq_eyetest
-        gpuq_eyetest.install(torch)
+        import noona_eyetest
+        noona_eyetest.install(torch)
 
 
 def insights(generation):
     import torch
-    import gpuq_insights
-    gpuq_insights.install(torch, generation)
+    import noona_insights
+    noona_insights.install(torch, generation)
 
 
 def receipts(runner):
-    import gpuq_receipts
-    gpuq_receipts.install(runner)
+    import noona_receipts
+    noona_receipts.install(runner)
 
 
 class After:
@@ -48,12 +48,12 @@ class After:
             try:
                 step(module)
             except Exception as exc:  # never the reason why a job fails
-                print(f"[gpuq] {step.__name__} not possible here: {type(exc).__name__}: {exc}", file=sys.stderr)
+                print(f"[noona] {step.__name__} not possible here: {type(exc).__name__}: {exc}", file=sys.stderr)
         spec.loader.exec_module = exec_module
         return spec
 
 
-WANTED = os.environ.get("GPUQ_LOOK", "eyetest").split(",")
+WANTED = os.environ.get("NOONA_LOOK", "eyetest").split(",")
 steps = {}
 if "eyetest" in WANTED or "insights" in WANTED:
     steps["torch"] = torch_is_there

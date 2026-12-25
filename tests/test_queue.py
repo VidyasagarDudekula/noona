@@ -7,8 +7,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gpuqueue.policy import DEFAULTS, choose, conflict, memory_fits, validate
-from gpuqueue.store import Store
+from noona.policy import DEFAULTS, choose, conflict, memory_fits, validate
+from noona.store import Store
 
 
 CAP = dict(gb=100, cpus=16, gpu=100)
@@ -144,15 +144,15 @@ class FakeBackend:
 class DaemonTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.patches = [patch("gpuqueue.daemon.Telemetry", FakeTelemetry),
-                        patch("gpuqueue.daemon.Systemd", FakeBackend),
-                        patch("gpuqueue.limits.SYSTEM_PATH", Path(self.tmp.name) / "system-policy.json"),
-                        patch("gpuqueue.daemon.PSTORE_DIR", Path(self.tmp.name) / "pstore"),
+        self.patches = [patch("noona.daemon.Telemetry", FakeTelemetry),
+                        patch("noona.daemon.Systemd", FakeBackend),
+                        patch("noona.limits.SYSTEM_PATH", Path(self.tmp.name) / "system-policy.json"),
+                        patch("noona.daemon.PSTORE_DIR", Path(self.tmp.name) / "pstore"),
                         # X3: never read the real journal from a test (it starts journalctl)
-                        patch("gpuqueue.daemon.journal_boot_ends", lambda: {})]
+                        patch("noona.daemon.journal_boot_ends", lambda: {})]
         for p in self.patches:
             p.start()
-        from gpuqueue.daemon import Scheduler
+        from noona.daemon import Scheduler
         self.s = Scheduler(self.tmp.name)
         self.s.legacy_jobs = lambda: []
         self.s.config["quiet_seconds"] = 0
@@ -230,7 +230,7 @@ class DaemonTests(unittest.TestCase):
         self.assertIn(a["id"], self.s.backend.stops)
 
     def test_daemon_restart_reconciles_without_duplicate_start(self):
-        from gpuqueue.daemon import Scheduler
+        from noona.daemon import Scheduler
         a = self.submit(isolation="host")
         self.tick()
         backend = self.s.backend

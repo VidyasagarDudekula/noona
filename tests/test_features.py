@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from gpuqueue import cli, features
+from noona import cli, features
 
 
 class ShapeTests(unittest.TestCase):
@@ -20,17 +20,17 @@ class ShapeTests(unittest.TestCase):
                     self.assertTrue(callable(getattr(module, part)))
                 with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
                     cli.main([name, "--help"])
-                self.assertIn(f"usage: gpuq {name}", out.getvalue())
+                self.assertIn(f"usage: noona {name}", out.getvalue())
 
     def test_every_look_has_the_same_shape(self):
         for name in features.LOOKS:
-            module = __import__(f"gpuqueue.features.inside.gpuq_{name}", fromlist=["FILE"])
+            module = __import__(f"noona.features.inside.noona_{name}", fromlist=["FILE"])
             self.assertTrue(module.FILE and callable(module.read) and callable(module.tell) and callable(module.status))
 
     def test_every_feature_is_in_the_readme(self):
         text = (Path(__file__).parents[1] / "README.md").read_text()
         for name in features.COMMANDS:
-            self.assertIn(f"`gpuq {name} ", text.replace("gpuq replay JOB`", "`gpuq replay "))
+            self.assertIn(f"`noona {name} ", text.replace("noona replay JOB`", "`noona replay "))
         for name in features.LOOKS:
             self.assertIn(f"--{name}", text)
 
@@ -64,11 +64,11 @@ class ResultTests(unittest.TestCase):
     def test_the_exit_status_of_a_look(self):
         problem = dict(model="M", findings=[dict(kind="future", level="problem", text="sees the future")])
         fine = dict(model="M", findings=[dict(kind="future", level="fact", text="does not")])
-        from gpuqueue.features.inside import gpuq_eyetest, gpuq_insights, gpuq_receipts
-        self.assertEqual([gpuq_eyetest.status(x) for x in ([fine, problem], [fine], [dict(error="no", findings=[])])], [3, 0, 4])
-        self.assertEqual([gpuq_insights.status(x) for x in ({"a": dict(gain=2), "b": dict(error="no")}, {"error": "no"})], [0, 4])
+        from noona.features.inside import noona_eyetest, noona_insights, noona_receipts
+        self.assertEqual([noona_eyetest.status(x) for x in ([fine, problem], [fine], [dict(error="no", findings=[])])], [3, 0, 4])
+        self.assertEqual([noona_insights.status(x) for x in ({"a": dict(gain=2), "b": dict(error="no")}, {"error": "no"})], [0, 4])
         found = dict(usable=2, answers=2, stopped=None)
-        self.assertEqual([gpuq_receipts.status(dict(found, **x)) for x in ({}, dict(answers=3), dict(stopped="full"), dict(usable=0))],
+        self.assertEqual([noona_receipts.status(dict(found, **x)) for x in ({}, dict(answers=3), dict(stopped="full"), dict(usable=0))],
                          [0, 3, 3, 4])
 
     def test_several_findings_and_none(self):

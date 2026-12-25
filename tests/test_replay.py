@@ -1,4 +1,4 @@
-"""gpuq replay: what it refuses before the queue, what it says, and the whole way through it on a made-up vLLM."""
+"""noona replay: what it refuses before the queue, what it says, and the whole way through it on a made-up vLLM."""
 import contextlib
 import io
 import json
@@ -12,9 +12,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_receipts
-from gpuqueue import cli
-from gpuqueue.features import recompute, replay, why
-from gpuqueue.features.inside import gpuq_receipts
+from noona import cli
+from noona.features import recompute, replay, why
+from noona.features.inside import noona_receipts
 
 HEAD = dict(engine=dict(model="M", dtype="float16"), torch="2.7.0", card="RTX 4090", vllm="0.9.2")
 
@@ -30,7 +30,7 @@ class Home(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         self.job = dict(id="abc123def4567890", state="succeeded", gpu=60, gpu_gb=11.0, gb=7.0, cpus=3)
-        self.path = self.home / "jobs" / self.job["id"] / gpuq_receipts.FILE
+        self.path = self.home / "jobs" / self.job["id"] / noona_receipts.FILE
         self.path.parent.mkdir(parents=True)
         self.write(HEAD, note("one"), note("two"), note("cmpl-7-0"), note("torn", error="it was interrupted"))
 
@@ -105,7 +105,7 @@ class PrepareTests(Home):
         self.job["gpu"] = self.job["gpu_gb"] = 0
         self.refused("had no GPU: add --gpu-share N --gpu-gb N", "replay", "abc123")
         self.path.unlink()
-        self.refused("gpuq run --receipts", "replay", "abc123")
+        self.refused("noona run --receipts", "replay", "abc123")
 
     def test_nothing_was_served(self):
         self.write(HEAD)
@@ -162,11 +162,11 @@ class ReceiptsTests(Home):
             model_runner="the runner")))))))
         torch = NS(cuda=NS(mem_get_info=lambda: (0, 24 * 2**30)))
         vllm = NS(LLM=lambda **settings: given.update(settings) or llm)
-        environment = dict(GPUQ_GPU_GB="20", GPUQ_LOOK="receipts")
+        environment = dict(NOONA_GPU_GB="20", NOONA_LOOK="receipts")
         with patch.dict(sys.modules, torch=torch, vllm=vllm), patch.dict(os.environ, environment), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(recompute.start_engine(dict(model="M", quantization=None)), (llm, "the runner"))
-            self.assertNotIn("GPUQ_LOOK", os.environ)
+            self.assertNotIn("NOONA_LOOK", os.environ)
             self.assertEqual(os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"], "0")
         self.assertAlmostEqual(given.pop("gpu_memory_utilization"), 17.5 / 24)
         self.assertEqual(given, dict(model="M"))
@@ -260,13 +260,13 @@ class WholePathTests(test_receipts.Queue, unittest.TestCase):
         cls.server = cls.serve(cls("test_answers"))[0]
 
     def test_answers(self):
-        code, text, err = self.gpuq("replay", self.server[:10])
+        code, text, err = self.noona("replay", self.server[:10])
         self.assertEqual(code, 0, text + err)
         self.assertIn("vLLM gets 0.72 of the card's 24.0 GiB", text)  # as the server; the budget would allow 0.73
         self.assertIn("groups destroyed", text)
         self.assertIn("24 OF 24 ANSWERS computed again bit for bit", text)
         job = err.split("submitted ")[1].split()[0]
-        code, again, _ = self.gpuq("report", job, "--json")
+        code, again, _ = self.noona("report", job, "--json")
         report = json.loads(again)["replay"]
         self.assertEqual((code, report["exit_code"], len(report["answers"])), (0, 0, 24))
         unchecked = {answer["name"]: answer["last_word_unchecked"] for answer in report["answers"]}
@@ -277,7 +277,7 @@ class WholePathTests(test_receipts.Queue, unittest.TestCase):
 
     def test_odds(self):
         """Compared with what the server itself had, in every digit; the made-up vLLM kept it."""
-        code, text, err = self.gpuq("replay", self.server, "--odds", "odds.jsonl")
+        code, text, err = self.noona("replay", self.server, "--odds", "odds.jsonl")
         self.assertEqual(code, 3, text + err)  # number 4 had a grammar: what that did is not known
         self.assertIn("EXACT PROBABILITIES for 23 of 24 answers", text)
         self.assertIn("after the penalties that 5 of them had", text)
@@ -298,17 +298,17 @@ class WholePathTests(test_receipts.Queue, unittest.TestCase):
 
     def test_a_changed_story_and_another_version(self):
         """One word of one answer is changed: only that answer is not the same any more."""
-        source = Path(self.home) / "jobs" / self.server / gpuq_receipts.FILE
+        source = Path(self.home) / "jobs" / self.server / noona_receipts.FILE
         lines = [json.loads(line) for line in source.read_text().splitlines()]
         forged = next(line for line in lines if line.get("name") == "a2")
         forged["answer"][-1] += 1  # drawn at temperature 0
         (self.folder / "forged.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
         gpu = ("--gpu-share", "100", "--gpu-gb", "20", "--gb", "2")
-        code, text, _ = self.gpuq("replay", "forged.jsonl", *gpu, "--odds", "odds2.jsonl")
+        code, text, _ = self.noona("replay", "forged.jsonl", *gpu, "--odds", "odds2.jsonl")
         self.assertEqual(code, 3)
         self.assertIn("NOT the same: the last word is another one", text)  # noticed with --odds as well
         self.assertIn("EXACT PROBABILITIES for 22 of 24", text)
-        code, text, _ = self.gpuq("replay", "forged.jsonl", *gpu, MADE_UP_VERSION="0.9.3")
+        code, text, _ = self.noona("replay", "forged.jsonl", *gpu, MADE_UP_VERSION="0.9.3")
         self.assertEqual(code, 3)
         self.assertIn("a2: ", text)
         self.assertIn("NOT the same: the last word is another one", text)
@@ -317,35 +317,35 @@ class WholePathTests(test_receipts.Queue, unittest.TestCase):
 
     def test_receipts_that_do_not_know_their_settings(self):
         """Of the first version: the steps are checked, for the last word and the probabilities nothing is promised."""
-        source = Path(self.home) / "jobs" / self.server / gpuq_receipts.FILE
+        source = Path(self.home) / "jobs" / self.server / noona_receipts.FILE
         head, *notes = [json.loads(line) for line in source.read_text().splitlines()]
         old = {key: head[key] for key in ("engine", "deep", "torch", "card")}
         notes = [{key: value for key, value in line.items() if key != "settings"} for line in notes[:4]]
         (self.folder / "old.jsonl").write_text("".join(json.dumps(line) + "\n" for line in (old, *notes)))
         gpu = ("--gpu-share", "100", "--gpu-gb", "20", "--gb", "2")
-        code, text, _ = self.gpuq("replay", "old.jsonl", *gpu)
+        code, text, _ = self.noona("replay", "old.jsonl", *gpu)
         self.assertEqual(code, 0)
         self.assertIn("4 OF 4 ANSWERS", text)
         self.assertIn("not checked: the receipt does not say which settings the answer had", text)
-        code, text, _ = self.gpuq("replay", "old.jsonl", *gpu, "--odds", "old-odds.jsonl")
+        code, text, _ = self.noona("replay", "old.jsonl", *gpu, "--odds", "old-odds.jsonl")
         self.assertEqual(code, 3)
         self.assertIn("EXACT PROBABILITIES for 0 of 4", text)
         self.assertIn("4 more have only the model's own numbers", text)
 
     def test_a_cache_that_is_too_small(self):
-        code, text, _ = self.gpuq("replay", self.server, "kettle", MADE_UP_BLOCKS="20")
+        code, text, _ = self.noona("replay", self.server, "kettle", MADE_UP_BLOCKS="20")
         self.assertEqual(code, 4)
         self.assertIn("kettle: cannot be computed again, the cache of this engine is too small", text)
 
     def test_try(self):
         gpu = ("--gpu-share", "100", "--gpu-gb", "20", "--gb", "2")
-        code, text, _ = self.gpuq("replay", "--try", "made-up", *gpu, "--engine", '{"max_num_seqs": 5}')
+        code, text, _ = self.noona("replay", "--try", "made-up", *gpu, "--engine", '{"max_num_seqs": 5}')
         self.assertEqual(code, 0)
         self.assertIn("SUPPORTED: 8 of 8", text)
-        code, text, _ = self.gpuq("replay", "--try", "made-up", *gpu, MADE_UP_NOISE="1")
+        code, text, _ = self.noona("replay", "--try", "made-up", *gpu, MADE_UP_NOISE="1")
         self.assertEqual(code, 3)
         self.assertIn("own arithmetic is not repeatable", text)
-        code, text, _ = self.gpuq("replay", "--try", "missing", *gpu)
+        code, text, _ = self.noona("replay", "--try", "missing", *gpu)
         self.assertEqual(code, 4)
         self.assertIn("COULD NOT BE TESTED: ValueError: there is no model called missing", text)
 

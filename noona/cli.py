@@ -11,11 +11,11 @@ from . import __version__
 from . import features
 from .policy import ACTIVE, TERMINAL
 
-GUIDE = """GPUQ agent contract (same Linux account, any repository)
-1. Use gpuq submit or gpuq run for GPU work and substantial CPU/RAM work.
+GUIDE = """Noona agent contract (same Linux account, any repository)
+1. Use noona submit or noona run for GPU work and substantial CPU/RAM work.
 2. Declare CPU + cache GiB (--gb) and CPU cores (--cpus). GPU work must ask for the
    GPU: --gpu-share 1..100 (an admission hint, not a GPU quota) or --isolation gpu,
-   and declare its GPU memory with --gpu-gb (the job sees it as GPUQ_GPU_GB).
+   and declare its GPU memory with --gpu-gb (the job sees it as NOONA_GPU_GB).
    Without --gpu-share or --isolation gpu the job gets no GPU: CUDA is hidden from it.
 3. Use --exclusive (host isolation) for bandwidth or timing measurements.
    --isolation gpu allows CPU jobs alongside it; shared permits co-runners.
@@ -31,10 +31,10 @@ GUIDE = """GPUQ agent contract (same Linux account, any repository)
 9. Use timings only when measurement_valid is true in the receipt. null (None): a shared job, never
    protected from company. false: something disturbed it, see interference.
    Exit 78 means the command succeeded but an exclusive measurement was tainted.
-10. gpuq --help lists what gpuq can find out about a job or a model. gpuq report ID shows
+10. noona --help lists what noona can find out about a job or a model. noona report ID shows
    the result again, with --json as numbers. Quote a result with its limits.
 11. To claim that B is faster than A, do not compare two timings: run
-   gpuq duel --gpu-share N --gpu-gb G --json -- COMMAND_A -- COMMAND_B
+   noona duel --gpu-share N --gpu-gb G --json -- COMMAND_A -- COMMAND_B
    and quote its "text". Exit 0 verdict, 3 not settled, 4 a run failed, 5 still running,
    78 disturbed. A verdict is about speed; --must-match checks that both did the same work.
 These are resource/lifecycle rules. The queue does not judge workload content.
@@ -128,7 +128,7 @@ def show_report(home, job, json_output):
     """What the features found in this job, in words or as numbers."""
     found, lines, code = features.findings(home, job)
     if not found:
-        raise ValueError(f"nothing found for {job['id']} ({job['state']}: {job['reason']}); see gpuq logs {job['id']}")
+        raise ValueError(f"nothing found for {job['id']} ({job['state']}: {job['reason']}); see noona logs {job['id']}")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     print(json.dumps(found) if json_output else "\n".join(lines))
@@ -136,10 +136,10 @@ def show_report(home, job, json_output):
 
 
 def show_result(home, name, job, json_output):
-    """The end of `gpuq replay ...`: the result of the job that has just ended, or why there is none."""
+    """The end of `noona replay ...`: the result of the job that has just ended, or why there is none."""
     report = features.result(home, name, job)
     if report is None:
-        print(f"gpuq: no result: the job {job['state']}, {job['reason']}; see gpuq logs {job['id']}", file=sys.stderr)
+        print(f"noona: no result: the job {job['state']}, {job['reason']}; see noona logs {job['id']}", file=sys.stderr)
         return exit_status(job) or 125
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -151,9 +151,9 @@ def feature_command(args, home):
     """Checks the options of a feature and returns what its job will run. May fill in job options that were not given."""
     feature = features.load(args.action)
     if args.command and not feature.COMMAND:
-        raise ValueError(f"gpuq {args.action} takes no command after --")
+        raise ValueError(f"noona {args.action} takes no command after --")
     if feature.COMMAND and not args.command:
-        raise ValueError(f"what is to be run? gpuq {args.action} [options] -- {feature.COMMAND}")
+        raise ValueError(f"what is to be run? noona {args.action} [options] -- {feature.COMMAND}")
     spec = feature.prepare(args, lambda identifier: read_rpc(home, dict(op="get", id=identifier)))
     return features.job_command(args.action, features.user_python(args.python, feature.NEEDS), spec, args.command)
 
@@ -163,25 +163,25 @@ def wait_job(home, identifier, stream=False, json_output=False, notices=()):
     if json_output:
         print(json.dumps(dict(job, notices=list(notices)) if notices else job))
     else:
-        print(f"[gpuq] DONE {job['name']} id={identifier} state={job['state']} "
+        print(f"[noona] DONE {job['name']} id={identifier} state={job['state']} "
               f"exit={job['exit_code']} measurement_valid={job['measurement_valid']} "
               f"reason={job['reason']}", file=sys.stderr if stream else sys.stdout)
         if job.get("left_running"):
-            print("[gpuq] the command ended but left programs running; they were stopped. Let the command wait for them",
+            print("[noona] the command ended but left programs running; they were stopped. Let the command wait for them",
                   file=sys.stderr)
         peak, asked = job.get("gpu_peak_gb"), job.get("gpu_gb") or 0
         if peak and asked > 1.25 * peak + 0.5:
-            print(f"[gpuq] highest GPU memory sampled: {peak:g} of the {asked:g} GiB it reserved. A smaller --gpu-gb lets "
+            print(f"[noona] highest GPU memory sampled: {peak:g} of the {asked:g} GiB it reserved. A smaller --gpu-gb lets "
                   "more jobs run beside it, but it is read every 2 s: a shorter peak is not in it, so leave room", file=sys.stderr)
     return exit_status(job)
 
 
 def job_options(p):
-    """What every job can say about itself, whether it is a command of the user or a feature of gpuq."""
+    """What every job can say about itself, whether it is a command of the user or a feature of noona."""
     p.add_argument("--name", default="job")
-    p.add_argument("--owner", default=os.environ.get("GPUQ_OWNER", os.environ.get("USER", "local")))
-    p.add_argument("--session", default=os.environ.get("GPUQ_SESSION", ""))
-    p.add_argument("--project", default=os.environ.get("GPUQ_PROJECT", str(Path.cwd())))
+    p.add_argument("--owner", default=os.environ.get("NOONA_OWNER", os.environ.get("USER", "local")))
+    p.add_argument("--session", default=os.environ.get("NOONA_SESSION", ""))
+    p.add_argument("--project", default=os.environ.get("NOONA_PROJECT", str(Path.cwd())))
     p.add_argument("--gb", type=float, default=None, help=f"peak CPU + cache memory in GiB (default {DEFAULT_GB}; GPU memory: --gpu-gb)")
     p.add_argument("--cpus", type=float, default=None, help="CPU limit (default 4, or all a smaller machine offers)")
     p.add_argument("--gpu-share", type=float, default=None, help="ask for the GPU: admission share 1..100 (default: no GPU)")
@@ -216,13 +216,13 @@ def parse(argv):
 def usage(name, feature, p):
     """One line without the many options every job has."""
     words = [f"[{a.metavar} ...]" if a.nargs == "*" else a.metavar for a in p._actions if not a.option_strings]
-    return " ".join(["gpuq", name, *words, "[options]", *(["--", feature.COMMAND] if feature.COMMAND else [])])
+    return " ".join(["noona", name, *words, "[options]", *(["--", feature.COMMAND] if feature.COMMAND else [])])
 
 
 def parser():
     root = argparse.ArgumentParser(description="Deterministic single-host GPU/CPU job queue")
     root.add_argument("--version", action="version", version=__version__)
-    root.add_argument("--home", default=os.environ.get("GPUQ_HOME", str(Path.home() / ".local/state/gpuq")))
+    root.add_argument("--home", default=os.environ.get("NOONA_HOME", str(Path.home() / ".local/state/noona")))
     sub = root.add_subparsers(dest="action", metavar="COMMAND")
     for name in ("submit", "run"):
         p = sub.add_parser(name, help="queue a command" if name == "submit" else "queue a command and wait for it")
@@ -232,7 +232,7 @@ def parser():
         p.add_argument("--insights", action="store_true",
                        help="Hugging Face language models: show what is wasted, each finding proven by running it (minutes of GPU time)")
         p.add_argument("--receipts", action="store_true",
-                       help="vLLM servers: keep a receipt of every answer, so that gpuq replay and gpuq why can compute it again")
+                       help="vLLM servers: keep a receipt of every answer, so that noona replay and noona why can compute it again")
         p.add_argument("command", nargs=argparse.REMAINDER)
     for name in features.COMMANDS:
         feature = features.load(name)
@@ -268,9 +268,9 @@ def parser():
     p.add_argument("--once-terminal", action="store_true")
     for name in ("pause", "resume", "guide", "daemon"):
         sub.add_parser(name)
-    p = sub.add_parser("install", help="install or update gpuq for this account and start its service")
+    p = sub.add_parser("install", help="install or update noona for this account and start its service")
     p.add_argument("--blackbox", action="store_true", help="also record the machine's state every second, to explain a crash later")
-    sub.add_parser("blackbox", add_help=False, help="what happened before the machine went down? gpuq blackbox --last-boot")
+    sub.add_parser("blackbox", add_help=False, help="what happened before the machine went down? noona blackbox --last-boot")
     p = sub.add_parser("release", help="lift safe mode and every quarantine (asks first unless --yes)")
     p.add_argument("--yes", action="store_true", help="for the owner only: do not ask; the release is recorded with who sent it")
     p = sub.add_parser("feature-run")
@@ -285,7 +285,7 @@ def confirm_release(home, yes):
     """X4: show what a release lifts and ask, unless --yes. Without a terminal it refuses rather
     than wait. N6: the refusal does not show the way around it: lifting safe mode is the owner's
     decision, so an unattended caller (an agent) is told to stop and ask the owner. --yes is for the
-    owner and is documented in `gpuq release --help`; the daemon records who sent any release."""
+    owner and is documented in `noona release --help`; the daemon records who sent any release."""
     status = rpc(home, dict(op="status"))
     safe = status.get("safe_mode")
     quarantined = status.get("quarantined") or []
@@ -298,18 +298,28 @@ def confirm_release(home, yes):
     if yes:
         return True
     if not sys.stdin.isatty():
-        print("gpuq: not released. Lifting safe mode is the owner's decision: the host went down while a "
+        print("noona: not released. Lifting safe mode is the owner's decision: the host went down while a "
               "job ran. If you are an agent, stop here and ask the owner; do not release it yourself.",
               file=sys.stderr)
         return False
     answer = input(f"Release safe mode and {len(quarantined)} quarantined job(s)? [y/N] ")
     if answer.strip().lower() in ("y", "yes"):
         return True
-    print("gpuq: not released", file=sys.stderr)
+    print("noona: not released", file=sys.stderr)
     return False
 
 
+def called_by_the_old_name():
+    """Noona was called gpuq. Its command stays as a link (see install.py), with the labels that scripts set for it."""
+    for name in ("OWNER", "SESSION", "PROJECT"):
+        if f"GPUQ_{name}" in os.environ:
+            os.environ.setdefault(f"NOONA_{name}", os.environ[f"GPUQ_{name}"])
+    print("[noona] gpuq is now called noona; this command still works", file=sys.stderr)
+
+
 def main(argv=None):
+    if argv is None and Path(sys.argv[0]).name == "gpuq":
+        called_by_the_old_name()
     p, args = parse(sys.argv[1:] if argv is None else argv)
     home = str(Path(args.home).expanduser().resolve())
     try:
@@ -354,24 +364,24 @@ def main(argv=None):
             try:
                 job = rpc(home, request)
             except (OSError, json.JSONDecodeError):
-                print(f"[gpuq] no answer, so the job may or may not be queued. Repeat the same command with --key "
+                print(f"[noona] no answer, so the job may or may not be queued. Repeat the same command with --key "
                       f"{request['key']}: it is never queued twice", file=sys.stderr)
                 raise
             if job.get("repeated"):
-                print(f"[gpuq] this --key was used before: nothing new was queued. Job {job['id']} is {job['state']}; "
+                print(f"[noona] this --key was used before: nothing new was queued. Job {job['id']} is {job['state']}; "
                       "use a new --key to run it again", file=sys.stderr)
             hint = job.get("size_hint")
             if hint:
-                print(f"[gpuq] the last {hint['runs']} good runs of this command used at most {hint['highest_gb']:g} GiB of GPU "
+                print(f"[noona] the last {hint['runs']} good runs of this command used at most {hint['highest_gb']:g} GiB of GPU "
                       f"memory; --gpu-gb {hint['gpu_gb']:g} might do and lets more jobs run beside it. It is read every 2 s: a shorter "
                       "peak (a validation step, a checkpoint) is not in it. Keep yours if that is possible, or if this run "
                       "is bigger (data, batch size, model)", file=sys.stderr)
             for notice in notices:
-                print(f"[gpuq] {notice}", file=sys.stderr)
+                print(f"[noona] {notice}", file=sys.stderr)
             if args.action == "submit":
                 print(json.dumps(dict(job, notices=notices)) if args.json else job["id"])
                 return 0
-            print(f"[gpuq] submitted {job['id']} ({job['name']}); Ctrl-C detaches", file=sys.stderr)
+            print(f"[noona] submitted {job['id']} ({job['name']}); Ctrl-C detaches", file=sys.stderr)
             if args.action in features.COMMANDS:
                 return show_result(home, args.action, follow_job(home, job["id"], stream=not args.json), args.json)
             return wait_job(home, job["id"], stream=not args.json, json_output=args.json, notices=notices)
@@ -454,8 +464,8 @@ def main(argv=None):
                 print(f"Admission held: {status['error']}")
         return 0
     except KeyboardInterrupt:
-        print("\n[gpuq] detached; submitted jobs continue. Use gpuq cancel ID to stop one.", file=sys.stderr)
+        print("\n[noona] detached; submitted jobs continue. Use noona cancel ID to stop one.", file=sys.stderr)
         return 130
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
-        print(f"gpuq: {exc}", file=sys.stderr)
+        print(f"noona: {exc}", file=sys.stderr)
         return 2

@@ -1,13 +1,13 @@
-"""What gpuq can find out about a job or a model. One file per feature, two kinds.
+"""What noona can find out about a job or a model. One file per feature, two kinds.
 
-LOOKS are flags of `gpuq run` and `gpuq submit`. Their code, in inside/, is loaded into the user's own unchanged
+LOOKS are flags of `noona run` and `noona submit`. Their code, in inside/, is loaded into the user's own unchanged
 program (see inside/sitecustomize.py) and writes what it finds into the job's folder.
 
-COMMANDS are commands of their own: `gpuq duel ...`. Each one is an ordinary job, so it waits for its turn, declares its
+COMMANDS are commands of their own: `noona duel ...`. Each one is an ordinary job, so it waits for its turn, declares its
 memory and can be cancelled like any other. Its module has this shape, and nothing outside knows more about it:
 
-    HELP                         one line for `gpuq --help`
-    NEEDS                        packages the user's Python must have; () means that gpuq's own Python is enough
+    HELP                         one line for `noona --help`
+    NEEDS                        packages the user's Python must have; () means that noona's own Python is enough
     DEFAULTS                     other defaults for the usual job options, e.g. dict(max_min=60)
     COMMAND                      what stands after --, for the usage line; "" if the feature takes no command
     arguments(parser)            its own options
@@ -23,7 +23,7 @@ Exit status, the same everywhere: 0 the good answer (faster, every bit the same,
 the answer is another one, 4 it could not be tested and the text says why, 5 the job is still running. Anything else is a
 failure of the job itself.
 
-`gpuq report ID` shows the result of either kind again, with the same exit status. For that a look has FILE (its name in the
+`noona report ID` shows the result of either kind again, with the same exit status. For that a look has FILE (its name in the
 job's folder), read(path), tell(data) -> lines and status(data).
 """
 import importlib
@@ -40,7 +40,7 @@ GOOD, OTHER, CANNOT, RUNNING = 0, 3, 4, 5  # exit status, see above
 COMMANDS = ("duel", "replay", "why", "check", "dial", "sources", "gate")
 LOOKS = ("eyetest", "insights", "receipts")
 INSIDE = Path(__file__).resolve().parent / "inside"
-ENTRY = Path(__file__).resolve().parents[2] / "gpuq.py"
+ENTRY = Path(__file__).resolve().parents[2] / "bin/noona"
 
 
 def load(name):
@@ -58,7 +58,7 @@ def look_environment(env, looks):
     if not looks:
         return env
     path = str(INSIDE) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    return dict(env, GPUQ_LOOK=",".join(looks), PYTHONPATH=path)
+    return dict(env, NOONA_LOOK=",".join(looks), PYTHONPATH=path)
 
 
 def user_python(wanted, needs):
@@ -81,20 +81,20 @@ def user_python(wanted, needs):
 
 
 def job_command(name, python, spec, command=()):
-    """What the job of a feature runs: gpuq itself, with that feature's run()."""
+    """What the job of a feature runs: noona itself, with that feature's run()."""
     return [python, str(ENTRY), "feature-run", name, json.dumps(spec), "--", *command]
 
 
 def run_in_job(home, name, spec, command):
     """The other end of job_command, inside the job."""
     from ..backend import atomic_json
-    identifier = os.environ["GPUQ_JOB_ID"]
+    identifier = os.environ["NOONA_JOB_ID"]
     path = job_folder(home, identifier) / f"{name}.json"
     try:
         return load(name).run(spec, command, lambda report: atomic_json(path, report))
     finally:
         # The result itself is not printed here: the job's receipt, which can still overrule it, comes after the job.
-        print(f"\nThe {name} job has ended. Its result: gpuq report {identifier}", flush=True)
+        print(f"\nThe {name} job has ended. Its result: noona report {identifier}", flush=True)
 
 
 def result(home, name, job):
@@ -123,7 +123,7 @@ def findings(home, job):
             lines.append(report["text"])
             codes.append(report["exit_code"])
     for look in LOOKS:
-        module = importlib.import_module(f"{__name__}.inside.gpuq_{look}")
+        module = importlib.import_module(f"{__name__}.inside.noona_{look}")
         if (folder / module.FILE).exists():
             found[look] = module.read(folder / module.FILE)
             lines += module.tell(found[look])

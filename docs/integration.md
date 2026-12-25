@@ -1,8 +1,8 @@
 # Agent integration contract, v1
 
-Use `gpuq` from PATH. Do not copy the scheduler into each repository. Set stable
+Use `noona` from PATH. Do not copy the scheduler into each repository. Set stable
 project and owner labels and a unique resumable session ID, either with explicit
-flags or `GPUQ_PROJECT`, `GPUQ_OWNER`, `GPUQ_SESSION`. The queue never discovers
+flags or `NOONA_PROJECT`, `NOONA_OWNER`, `NOONA_SESSION`. The queue never discovers
 agent identity from private app state.
 
 Submission fields:
@@ -54,6 +54,6 @@ can have an uncertain outcome; retry with the same explicit `--key` and identica
 submission/environment, or inspect status before submitting again. Names resolve
 only if unambiguous across retained history; scripts must use IDs.
 
-During migration, legacy jobs keep their original waits and receipts. New gpuq
+During migration, legacy jobs keep their original waits and receipts. New Noona
 cannot `wait` on an old ticket/name. Wait using the original already-running client
-or inspect its retained log/receipt. All future submissions should use PATH gpuq.
+or inspect its retained log/receipt. All future submissions should use `noona` from PATH.

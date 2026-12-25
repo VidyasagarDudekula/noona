@@ -1,4 +1,4 @@
-"""The part of gpuq check that needs PyTorch: it watches the training script and measures what it really did.
+"""The part of noona check that needs PyTorch: it watches the training script and measures what it really did.
 
 Four places are watched: the words that go in, the scores that come out, the gradient on those scores, and the
 optimizer. The gradient tells the truth whatever the loss code looks like. For cross entropy the gradient on the scores

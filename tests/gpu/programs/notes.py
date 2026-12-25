@@ -1,4 +1,4 @@
-"""An ordinary Hugging Face program that knows nothing of gpuq: questions about a document, one by one. notes.py MODEL"""
+"""An ordinary Hugging Face program that knows nothing of noona: questions about a document, one by one. notes.py MODEL"""
 import sys
 
 import torch

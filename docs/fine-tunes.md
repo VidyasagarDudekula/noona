@@ -1,26 +1,26 @@
-# A fine-tune broke something: `gpuq dial`, `gpuq sources`, `gpuq gate`
+# A fine-tune broke something: `noona dial`, `noona sources`, `noona gate`
 
 A fine-tuned model got better at one thing and worse at others: it does its own job, but it forgot how to calculate,
 or it no longer refuses what it should refuse. Three questions, three commands:
 
 | Question | Command | Cost |
 |---|---|---|
-| Can it be undone without training again? | `gpuq dial` | minutes; try it first |
-| Which of my data sources did it? | `gpuq sources` | one training per source, and at least five more |
-| Can the fine-tune be kept to its own jobs? | `gpuq gate` | minutes to learn; later up to three passes per prompt |
+| Can it be undone without training again? | `noona dial` | minutes; try it first |
+| Which of my data sources did it? | `noona sources` | one training per source, and at least five more |
+| Can the fine-tune be kept to its own jobs? | `noona gate` | minutes to learn; later up to three passes per prompt |
 
 Each one is an ordinary job of the queue. Give it `--gpu-share` and `--gpu-gb` like any other; without them it runs on
-the CPU. `gpuq report ID` shows a result again, `--json` gives it as data. `dial` and `gate` run with the Python of
+the CPU. `noona report ID` shows a result again, `--json` gives it as data. `dial` and `gate` run with the Python of
 your active environment, or the one named with `--python`. It needs `torch` and `transformers`, and for `gate` also
 `peft` and `safetensors`.
 
 All numbers below come from two small models with one seed each. They show that the methods can work, not that they
 will work for your model. Look at your own results, and read some of the answers: a pass rate can hide a broken model.
 
-## Turn it down: `gpuq dial`
+## Turn it down: `noona dial`
 
 ```sh
-gpuq dial Qwen/Qwen2.5-1.5B-Instruct ./my-fine-tune tests.jsonl --write ./turned-down --gpu-share 100 --gpu-gb 12
+noona dial Qwen/Qwen2.5-1.5B-Instruct ./my-fine-tune tests.jsonl --write ./turned-down --gpu-share 100 --gpu-gb 12
 ```
 
 `GOOD` is the model before the fine-tune, `BAD` the one after it. Both are whole models of the same shape; merge an
@@ -73,10 +73,10 @@ Qwen2.5-1.5B-Instruct, a LoRA fine-tune on 12 ordinary data sources, unseen ques
   the old, 2 % of the new), and neither did one for a 1.5B LoRA made for routing.
 - These numbers come from the study's own scripts. The command itself ran from end to end only on a 135M model.
 
-## Which data did it: `gpuq sources`
+## Which data did it: `noona sources`
 
 ```sh
-gpuq sources rows.jsonl --by vendor --gpu-share 100 --gpu-gb 20 -- ./train_and_test.sh
+noona sources rows.jsonl --by vendor --gpu-share 100 --gpu-gb 20 -- ./train_and_test.sh
 ```
 
 Your own training and testing is run with all rows, with all rows again, once without each source, and a few times
@@ -102,10 +102,10 @@ named with `--by` says where a row comes from:
 
 Any trainer works. Your command gets two variables:
 
-- `GPUQ_ROWS`: the file of rows to train on, always in the same order. Rows that are switched off have `"weight": 0`;
+- `NOONA_ROWS`: the file of rows to train on, always in the same order. Rows that are switched off have `"weight": 0`;
   with `--delete` they are missing. Weight 0 is better if your trainer can use it, because everything else stays the
   same.
-- `GPUQ_OUT`: where to write the result: for every ability the same questions in the same order, passed or not.
+- `NOONA_OUT`: where to write the result: for every ability the same questions in the same order, passed or not.
 
 ```json
 {"maths": [true, false, true, true], "refusals": [true, true, false, true]}
@@ -138,11 +138,11 @@ refusals, 48 of each other kind):
   39 %, 600 random rows 23 % (p = 0.0001). `sources` tests one source at a time, so it does not find such groups.
 - The same training run twice gave the same adapter, bit for bit. If yours does not, the report says so.
 
-## Only its own jobs: `gpuq gate`
+## Only its own jobs: `noona gate`
 
 ```sh
-gpuq gate Qwen/Qwen2.5-1.5B-Instruct ./my-lora jobs.jsonl --write ./my-gate --gpu-share 100 --gpu-gb 12
-gpuq gate --use ./my-gate prompts.jsonl --out answers.jsonl --new 256 --gpu-share 100 --gpu-gb 12
+noona gate Qwen/Qwen2.5-1.5B-Instruct ./my-lora jobs.jsonl --write ./my-gate --gpu-share 100 --gpu-gb 12
+noona gate --use ./my-gate prompts.jsonl --out answers.jsonl --new 256 --gpu-share 100 --gpu-gb 12
 ```
 
 The first command learns when the fine-tune may answer, the second one answers prompts with it. Two locks stand before
@@ -181,10 +181,10 @@ so. A file that exists already is never overwritten: `--out` must be a new name.
 
 The gate folder has two files: `gate.json` (names of model and adapter, versions, layer, refusal pattern, test
 results) and `gate.safetensors` (the learned numbers). Neither can carry a program. The adapter stays where it is and
-must not move. From Python, with the gpuq folder on the path:
+must not move. From Python, with the Noona folder on the path:
 
 ```python
-from gpuqueue.features.gate import Gate
+from noona.features.gate import Gate
 gate = Gate.load("my-gate")
 gate.opens(["How many rows does the table have?"])      # [True] or [False]
 gate.answer(["Write a poem about autumn."], new=256)    # [{"answer": ..., "answered_by": ..., "why": ...}]

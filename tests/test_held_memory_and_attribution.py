@@ -21,9 +21,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_crash_gates as gates  # noqa: E402  (module only: its test classes are not re-collected)
 
-from gpuqueue import daemon as daemon_module  # noqa: E402
-from gpuqueue.backend import GIB, Systemd  # noqa: E402
-from gpuqueue.policy import gpu_outstanding, memory_fits, unmanaged_available  # noqa: E402
+from noona import daemon as daemon_module  # noqa: E402
+from noona.backend import GIB, Systemd  # noqa: E402
+from noona.policy import gpu_outstanding, memory_fits, unmanaged_available  # noqa: E402
 
 request = gates.request
 
@@ -107,7 +107,7 @@ class N1N2BackendReadsMemoryStat(unittest.TestCase):
     def test_reads_only_what_the_kernel_can_reclaim(self):
         import tempfile
         with tempfile.TemporaryDirectory() as root:
-            group = Path(root) / "app.slice" / "gpuq-job-x.service"
+            group = Path(root) / "app.slice" / "noona-job-x.service"
             group.mkdir(parents=True)
             (group / "memory.stat").write_text("anon 1000\nfile 9000\nkernel 70\nshmem 3000\ninactive_file 1500\nactive_file 500\n"
                                                  "unevictable 4000\nslab_reclaimable 60\nslab_unreclaimable 5\n")
@@ -117,21 +117,21 @@ class N1N2BackendReadsMemoryStat(unittest.TestCase):
                 if parts and parts[0] == "/sys/fs/cgroup":
                     return real(root, *parts[1:])
                 return real(*parts)
-            with patch("gpuqueue.backend.Path", rooted):
+            with patch("noona.backend.Path", rooted):
                 backend = Systemd(root)
-                self.assertEqual(backend.reclaimable_bytes("/app.slice/gpuq-job-x.service"), 2060,
+                self.assertEqual(backend.reclaimable_bytes("/app.slice/noona-job-x.service"), 2060,
                                  "G3: LRU file pages and reclaimable slab; not shmem, not the 4000 mlocked")
                 self.assertIsNone(backend.reclaimable_bytes("/app.slice/missing.service"))
                 self.assertIsNone(backend.reclaimable_bytes(""))
                 (group / "memory.stat").write_text("anon 1000\n")
-                self.assertIsNone(backend.reclaimable_bytes("/app.slice/gpuq-job-x.service"))
+                self.assertIsNone(backend.reclaimable_bytes("/app.slice/noona-job-x.service"))
 
 
 class DaemonBase(gates.CrashGateBase):
     def setUp(self):
         super().setUp()
         # Per-job cgroups so a test can give one job page cache and not another.
-        p = patch("gpuqueue.daemon.Systemd", gates.PerJobCgroupBackend)
+        p = patch("noona.daemon.Systemd", gates.PerJobCgroupBackend)
         p.start()
         self.patches.append(p)
 
@@ -355,7 +355,7 @@ class N6ReleaseIsTheOwnersDecision(gates.SliceTwoBase):
         code, out, _ = self.cli(["status"], lambda home, req: after.handle(req))
         self.assertEqual(code, 0)
         self.assertIn("Lifting safe mode is the owner's decision. Agents: stop and ask the owner. "
-                      "Owner: run `gpuq release --yes` in a terminal.", out)
+                      "Owner: run `noona release --yes` in a terminal.", out)
 
     def test_held_jobs_reason_carries_the_owner_wording(self):
         after, _ = self._reboot_with_running_job(clean_stop=False, pstore_record=False)
@@ -365,7 +365,7 @@ class N6ReleaseIsTheOwnersDecision(gates.SliceTwoBase):
         self.assertIn("Agents: stop and ask the owner", after.store.get(gpu["id"])["reason"])
 
     def test_help_keeps_yes_for_the_owner(self):
-        from gpuqueue import cli
+        from noona import cli
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
             cli.main(["--home", str(self.home), "release", "--help"])

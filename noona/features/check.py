@@ -1,4 +1,4 @@
-"""gpuq check: does this training script really train what its owner thinks?
+"""noona check: does this training script really train what its owner thinks?
 
 The unchanged script runs for a few steps while check_watch.py looks at every word that is trained, at its weight and at
 the optimizer. What it saw is then compared with the job description, the rows and the released model files. No good run
@@ -158,7 +158,7 @@ def read_rows(path):
 def check_script(command):
     script = Path(command[0])
     if script.name.startswith("python") and script.suffix != ".py":
-        raise ValueError("name the script itself, without python: gpuq check JOB.json -- train.py")
+        raise ValueError("name the script itself, without python: noona check JOB.json -- train.py")
     if not script.is_file():
         raise ValueError(f"there is no script {script} (what stands after -- is a Python file and its arguments)")
 

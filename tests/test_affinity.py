@@ -11,9 +11,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_crash_gates import CrashGateBase  # noqa: E402  (fixture only: it defines no tests)
 
-from gpuqueue import backend as backend_module  # noqa: E402
-from gpuqueue import daemon as daemon_module  # noqa: E402
-from gpuqueue.policy import job_cpu_list  # noqa: E402
+from noona import backend as backend_module  # noqa: E402
+from noona import daemon as daemon_module  # noqa: E402
+from noona.policy import job_cpu_list  # noqa: E402
 
 
 def fake_proc(root, processes):
@@ -105,7 +105,7 @@ class DaemonWiring(CrashGateBase):
 
 class DropInMerge(CrashGateBase):
     """G5: systemd adds a drop-in's CPUs to the ones the daemon sets."""
-    def dropin(self, text, name="50-cpu.conf", directory="gpuq-job-.service.d"):
+    def dropin(self, text, name="50-cpu.conf", directory="noona-job-.service.d"):
         d = self.home / "units" / directory
         d.mkdir(parents=True, exist_ok=True)
         (d / name).write_text(text)
