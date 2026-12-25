@@ -31,15 +31,17 @@ def ask(person):
         text = f"Question {person}: tell me about " + " and ".join(dice.choices(TOPICS, k=dice.randrange(1, 60)))
         length, heat = dice.randrange(10, 350), dice.choice([0, 0, 0.8])
     body = dict(model=MODEL, messages=[dict(role="system", content=system), dict(role="user", content=text)],
-                max_tokens=length, temperature=heat)
+                max_tokens=length, temperature=heat, logprobs=person % 2 == 1)  # every second one wants to see its odds
     request = urllib.request.Request(URL + "/v1/chat/completions", json.dumps(body).encode(),
                                      {"Content-Type": "application/json"})
     try:  # every 25th person hangs up early
         with urllib.request.urlopen(request, timeout=1.5 if person % 25 == 0 else 300) as stream:
             reply = json.load(stream)
-        return dict(person=person, id=reply["id"], text=reply["choices"][0]["message"]["content"])
+        choice = reply["choices"][0]
+        odds = [word["logprob"] for word in choice["logprobs"]["content"]] if choice.get("logprobs") else None
+        return dict(person=person, id=reply["id"], text=choice["message"]["content"], odds=odds)
     except OSError:
-        return dict(person=person, id=None, text=None)
+        return dict(person=person, id=None, text=None, odds=None)
 
 
 if __name__ == "__main__":

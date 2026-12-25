@@ -103,9 +103,22 @@ def receipts(b):
     b.say(bool(report), "receipts", " | ".join(report.splitlines()[:2])[:200])
     code, out, _ = b.gpuq("replay", submitted, "--odds", b.out / "odds.jsonl", log="replay.txt")
     b.say(code == 0, "replay, all answers", " ".join(out.split()[-40:])[-300:])
+    served, computed = compare_odds(answers, b.out / "odds.jsonl")
+    b.say(served > 1000 and computed == served, "odds", f"{computed} of {served} word probabilities equal what the server told")
     code, out, _ = b.gpuq("why", submitted, told["id"], "--good", r"\b48\b", log="why.txt")
     b.say(code == 0 and "Correction: the kettle costs 67" in out, "why", " ".join(out.split()[-45:])[-300:])
     (b.out / "server-job").write_text(submitted)
+
+
+def compare_odds(answers, path):
+    """(probabilities the server told its customers, how many of them came out the same in every digit)"""
+    again = {row["name"]: row["logprobs"] for row in map(json.loads, path.read_text().splitlines())}
+    served = same = 0
+    for answer in answers:
+        if answer["odds"] and answer["id"] in again:
+            served += len(answer["odds"])
+            same += sum(a == b for a, b in zip(answer["odds"], again[answer["id"]]))
+    return served, same
 
 
 def wait_for_server(b, job):
