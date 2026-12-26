@@ -37,7 +37,7 @@ import sys
 from ..policy import TERMINAL
 
 GOOD, OTHER, CANNOT, RUNNING = 0, 3, 4, 5  # exit status, see above
-COMMANDS = ("duel", "replay", "why", "check", "dial", "sources", "gate")
+COMMANDS = ("duel", "replay", "why", "check", "dial", "sources", "gate", "jam", "preview")
 LOOKS = ("eyetest", "insights", "receipts")
 INSIDE = Path(__file__).resolve().parent / "inside"
 ENTRY = Path(__file__).resolve().parents[2] / "bin/noona"

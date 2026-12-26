@@ -141,6 +141,52 @@ def wait_for_server(b, job):
 
 
 @step
+def customers(b):
+    """One server, three customers, one of them planted to be in the way. What jam says from the log is then really tried."""
+    submitted = b.noona("submit", *b.gpu(), "--max-min", "30", "--name", "crowd-server", "--", b.vllm, "-m", "vllm.entrypoints.cli.main",
+                       "serve", b.model, "--port", PORT, "--max-model-len", "16384", "--gpu-memory-utilization", b.share)[1].strip()
+    crowd = lambda name, *words: subprocess.run([b.vllm, PROGRAMS / "crowd.py", f"http://localhost:{PORT}", b.model, b.out / name, *words],
+                                                capture_output=True, text=True, timeout=900, check=True)
+    try:
+        wait_for_server(b, submitted)
+        crowd("crowd-all.jsonl")
+        crowd("crowd-without.jsonl", "--without", "documents")
+        crowd("crowd-limit.jsonl", "--limit", "documents=1")
+        prompts = {name: b.out / f"{name}-system.txt" for name in ("quick", "careful")}
+        prompts["quick"].write_text("Reply with nothing but 'Answer: N'.")
+        prompts["careful"].write_text("Work it out step by step, briefly. End with 'Answer: N'.")
+        subprocess.run([b.vllm, PROGRAMS / "sums.py", f"http://localhost:{PORT}/v1", b.model, prompts["quick"], b.out / "sums.jsonl"],
+                       capture_output=True, text=True, timeout=900, check=True)
+        server = [f"http://localhost:{PORT}/v1", b.model]
+        for old, new, wanted in (("quick", "careful", "IS BETTER"), ("quick", "quick", "TOO CLOSE")):
+            code, out, _ = b.noona("preview", b.out / "sums.jsonl", "--same", "Answer: *([0-9,]+)", "--python", b.vllm, "--old", *server, "--new", *server,
+                                  "--old-system", prompts[old], "--new-system", prompts[new], log=f"preview-{new}.txt")
+            b.say(wanted in out and code == (0 if wanted == "IS BETTER" else 3), f"preview, {old} against {new}",
+                  next((x for x in out.splitlines() if "predicted" in x), f"exit {code}"))
+    finally:
+        b.noona("cancel", submitted)
+        b.noona("wait", submitted)
+        b.noona("logs", submitted, log="crowd-server.txt")
+    size = re.search(r"GPU KV cache size: ([\d,]+) tokens", (b.out / "crowd-server.txt").read_text())[1].replace(",", "")
+    rows = lambda name: [json.loads(line) for line in (b.out / name).read_text().splitlines()]
+    others = lambda name: [row for row in rows(name) if row["tenant"] != "documents"]
+    waited = sum(row["e2e"] for row in others("crowd-all.jsonl")) - sum(row["e2e"] for row in others("crowd-without.jsonl"))
+    ask = lambda log, *words: json.loads(b.noona("jam", b.out / "crowd-all.jsonl", "--kv-tokens", size, "--python", b.vllm, "--json", *words, log=log)[1])
+    found = ask("jam.json")
+    said = next(row for row in found["rows"] if row["tenant"] == "documents")
+    b.say(found["exit_code"] == 0 and found["rows"][0]["tenant"] == "documents" and abs(said["wait"] - waited) < .3 * waited,
+          "jam, who is in the way", f"documents, {said['wait']:.0f} s; really {waited:.0f} s; replay {found['miss']:.1%} off")
+    slow = lambda rows: sorted(row["ttft"] for row in rows)[int(.95 * len(rows))]
+    limited = ask("jam-limit.json", "--limit", "documents=1")
+    for tenant in ("chat", "tools"):
+        mine = [row for row in rows("crowd-limit.jsonl") if row["tenant"] == tenant]
+        told = next(row for row in limited["rows"] if row["tenant"] == tenant)
+        real = sum(row["e2e"] for row in mine) / len(mine)
+        b.say(abs(told["e2e_new"] - real) < max(.5, .25 * real), f"jam, a limit tried on {tenant}",
+              f"mean answer {told['e2e']:.1f} s, promised {told['e2e_new']:.1f}, really {real:.1f} s (slow start {slow(mine):.1f} s)")
+
+
+@step
 def try_model(b):
     code, out, _ = b.noona("replay", *b.gpu(), "--python", b.vllm, "--try", b.model, "--engine", '{"max_model_len": 4096}', log="try.txt")
     b.say(code == 0, "replay --try", " ".join(out.split()[-25:]))

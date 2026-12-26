@@ -20,14 +20,16 @@ answer the questions that are hard to answer later:
 | Which data source gave or took an ability? | `noona sources rows.jsonl --by vendor -- ./train.sh` | [fine-tunes](docs/fine-tunes.md) |
 | My fine-tune forgot something. How far must I turn it down? | `noona dial GOOD BAD tests.jsonl` | [fine-tunes](docs/fine-tunes.md) |
 | Can the fine-tune answer only its own jobs? | `noona gate MODEL ADAPTER jobs.jsonl` | [fine-tunes](docs/fine-tunes.md) |
+| Which customer makes all the others wait on my model server? | `noona jam log.jsonl --kv-tokens 96144` | [jam](docs/jam.md) |
+| Will people like the new version better? | `noona preview log.jsonl --old URL MODEL --new URL MODEL` | [preview](docs/preview.md) |
 | Why did the machine go down? | `noona blackbox --last-boot` | [below](#why-did-the-machine-go-down) |
 
-Three rules hold for all of them. The program you look into stays **unchanged**. Every finding is shown by **running** something, not by
-a rule of thumb. And every page says what was **measured**, on what, and what was not tested.
+Three rules hold for all of them. The program you look into stays **unchanged**. Every finding is shown by **running** something, or by playing
+it again (`jam`) or asking again (`preview`), not by a rule of thumb. And every page says what was **measured**, on what, and what was not tested.
 
 Each is an ordinary job: it waits for its turn, declares its memory and can be cancelled. `noona report ID` shows what was
 found again, with `--json` as numbers. The exit status means the same everywhere: 0 the good answer, 3 another answer, 4 it
-could not be tested. Nothing leaves the machine.
+could not be tested. Nothing leaves the machine; only `preview` talks to a server, the one you name.
 
 ## Start here
 
