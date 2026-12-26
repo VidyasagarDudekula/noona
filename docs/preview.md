@@ -14,6 +14,7 @@ THE NEW VERSION IS BETTER: predicted change of the share of liked answers +8.7 p
 The log has one line for each reaction, at least 300: `{"question": "...", "answer": "...", "liked": true}`. Both versions answer every
 question 8 times (`--times`). `--old-system` and `--new-system` are files with a system prompt; `--old-answers` and `--new-answers` take
 answers you have already: `{"answers": ["...", "..."]}` for each line of the log. A key for the server is read from `API_KEY`.
+Every logged question is sent to the two addresses you name and to nobody else; the servers must be able to give several answers at once (`n`).
 
 **How.** The fresh answers show which answers become more or less frequent. The log shows how people react to answers the
 program is sure or unsure of. Together they give the change; the logged rows correct it as far as the correction stands out from its noise.
@@ -33,10 +34,15 @@ finds. For free text without one it will say that it cannot tell.
 | clicks on headlines (Upworthy) | said nothing | 0.09 | 0.04 |
 | votes on jokes (New Yorker captions) | said nothing | 0.80 | 0.17 |
 
-With simulated users who like a right answer more often than a wrong one, on questions opened only after the program was
+Two of the five marks set before were passed: the calls it made were right, and the range held. The size of the error, the share of the
+real changes it dared to call, and the direction against an AI judge missed theirs. "Agreement" is derived: a person likes the answer
+that is their own.
+
+With **simulated users** who like a right answer more often than a wrong one, on questions opened only after the program was
 frozen: 59 of 59 calls right, the 95 % range held in 92 to 93 %, mean error 2.8 points (the mark was 2.5: missed). Made to choose in all 48
 tests with a real change of 3 points or more it named the better version 48 times; a 7B model as a judge 38 times.
 
-Not a live test: those people reacted years ago, not to a program of ours. If unhappy people click more often than happy ones, trust the
-direction and not the size. It judges what is said, not how. Adding an AI as a judge was tried and missed its own test, so it
+Not a live test: those people reacted years ago, not to a program of ours. **It does not notice by itself that a log is about taste**; that it
+stayed silent in those 40 tests is no guarantee. If unhappy people react more often than happy ones, trust the direction and not the size. It
+judges what is said, not how; of the style it sees only the length. The mathematics (off-policy evaluation) is known, this is a tool for it. Adding an AI as a judge was tried and missed its own test, so it
 is not part of Noona.
