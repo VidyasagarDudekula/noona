@@ -229,6 +229,9 @@ def install(state_home, blackbox=False):
         systemctl("enable", recorder.name)
         systemctl("restart", recorder.name)
 
+    from .dashboard import move
+    move(state_home, target)  # a dashboard that is switched on goes on with this release
+
     print(f"Installed {target} -> {entry}\nState: {state_home}\nPrevious launcher: {backup}")
     print("Use noona doctor and noona guide. Existing job services survive queue restarts.")
     if not (blackbox or recorder.exists()):

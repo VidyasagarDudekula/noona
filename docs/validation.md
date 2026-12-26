@@ -5,6 +5,22 @@ Noona was called gpuq until 25 December 2026. The runs before that day used the 
 The queue's first test on a DGX Spark is at the end. Everything else ran on rented servers with one card, in real virtual
 machines with systemd. Numbers of single features stand on their own pages.
 
+## The dashboard, 26 December 2026
+
+A rented RTX 3060, 12 GB, 3 processor cores, in a virtual machine with systemd. Driver 535, PyTorch 2.5.1, vLLM 0.9.2. What was tested of the page itself and
+what it costs stands in [dashboard](dashboard.md). Beside it, in one hour and a half, as jobs of the queue:
+
+- `tests/gpu/everything.py`: eyetest, check 5 of 5, insights, sources and duel right. 198 answers computed again, 16,490 of 16,490 word probabilities equal what
+  the server told, the planted sentence found. `jam` said 32,811 s, really 33,685 s; a limit promised 65.7 s for a chat answer, really 62.9 s, and 34.6 s for the
+  tools, really 33.3 s.
+- **What failed.** `preview` never started: with 3 cores there was no room for it beside the server it asks, which ran into its time limit. The receipts step failed once,
+  because a new release restarted the queue while the test asked `noona explain`; it does not wait for the queue to come back, as `wait` does. The second try was right.
+- **`dial` and `gate` on a real fine-tune** (Qwen 2.5 0.5B, 640 messages, 3 rounds): at full strength 100 % of the new skill and 0 % of the old, on 32 + 32 unseen questions. No strength keeps
+  both: exit status 3. The gate opened for 80 of 80 of its own messages and 0 of 172 others.
+- **Six duels**: attention plain or flash 9.9 times; double or single precision in a simulation 5.1 times; an image model in full or mixed precision 64.5 %; one text or
+  sixteen at once 15.1 times; fp16 or bf16 the same within 5 %; the key-value cache off or on **not settled** for 64 words from a 0.5B model.
+- **`eyetest` on an image model** that shrinks 1024 pixels to 224 without antialiasing: 81 % of the pixels never reach the answer.
+
 ## Version 0.3: jam, preview and a better queue, 26 December 2026
 
 A rented RTX 3090, 24 GB, in a virtual machine with systemd. PyTorch 2.5.1, vLLM 0.9.2, Qwen 2.5 3B.

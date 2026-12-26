@@ -271,6 +271,11 @@ def parser():
     p = sub.add_parser("install", help="install or update noona for this account and start its service")
     p.add_argument("--blackbox", action="store_true", help="also record the machine's state every second, to explain a crash later")
     sub.add_parser("blackbox", add_help=False, help="what happened before the machine went down? noona blackbox --last-boot")
+    p = sub.add_parser("dashboard", help="a web page of the GPU and the queue; `noona dashboard off` takes it down")
+    p.add_argument("off", nargs="?", choices=["off"], help="take it down")
+    p.add_argument("--public", action="store_true", help="for a server without ssh: listen on all addresses, behind a key in the link")
+    p.add_argument("--port", type=int, help="the port to use (default: 7667 or the next free one)")
+    p.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("release", help="lift safe mode and every quarantine (asks first unless --yes)")
     p.add_argument("--yes", action="store_true", help="for the owner only: do not ask; the release is recorded with who sent it")
     p = sub.add_parser("feature-run")
@@ -333,6 +338,9 @@ def main(argv=None):
             from .daemon import serve
             serve(home)
             return 0
+        if args.action == "dashboard":
+            from .dashboard import command as dashboard
+            return dashboard(args, home)
         if args.action == "blackbox":
             from .blackbox import main as blackbox
             return blackbox(["--ring", str(Path(home) / "blackbox.ring"), "--heartbeat", str(Path(home) / "heartbeat.json"),

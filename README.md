@@ -5,6 +5,12 @@ One GPU, many jobs, and answers about what really happened on it.
 *Noona* (누나) is what men and boys in Korea call an older sister: she makes everyone wait their turn, remembers what you said, and
 won't tell you it is fine when it is not.
 
+![The dashboard: a model server holds the whole card and does nothing while other jobs wait, then four jobs take their turns](docs/images/dashboard.png)
+
+Fifteen real minutes on a rented RTX 3060, as `noona dashboard` shows them. Blue: a model server holds 11.6 GB and does nothing, while others wait. Then, in
+the colours of their projects: a training that waits for its own data, a fine-tune, a simulation, a batch too big for the card, and the first training again
+with its loading repaired.
+
 Noona is a job queue for a single Linux machine with one NVIDIA GPU. Every program that needs the card asks the queue,
 says how much memory it wants, and starts when there is room. Because all the work passes through one place, Noona can also
 answer the questions that are hard to answer later:
@@ -22,6 +28,7 @@ answer the questions that are hard to answer later:
 | Can the fine-tune answer only its own jobs? | `noona gate MODEL ADAPTER jobs.jsonl` | [fine-tunes](docs/fine-tunes.md) |
 | Which customer makes all the others wait on my model server? | `noona jam log.jsonl --kv-tokens 96144` | [jam](docs/jam.md) |
 | Will people like the new version better? | `noona preview log.jsonl --old URL MODEL --new URL MODEL` | [preview](docs/preview.md) |
+| What is the card doing, and what did it do all day? | `noona dashboard` | [dashboard](docs/dashboard.md) |
 | Why did the machine go down? | `noona blackbox --last-boot` | [below](#why-did-the-machine-go-down) |
 
 Three rules hold for all of them. The program you look into stays **unchanged**. Every finding is shown by **running** something, or by playing
@@ -93,6 +100,17 @@ Noona was called gpuq until December 2026. `bin/noona install` takes over an ins
 paused, and your systemd drop-ins for its jobs. It refuses, and changes nothing, while a gpuq job runs. If Noona does not come up,
 gpuq is started again as it was. The command `gpuq` stays as another name for `noona`, with `GPUQ_OWNER`, `GPUQ_SESSION` and
 `GPUQ_PROJECT`. Inside a job the variables are now called `NOONA_...`.
+
+## The dashboard
+
+```sh
+noona dashboard          # puts up a web page and prints its address
+noona dashboard off      # takes it down
+```
+
+It goes on when the terminal closes, needs no login and no installation, and only reads: nothing on it can start, stop or change a job.
+On a rented server add `-L 7667:localhost:7667` to your usual ssh command and open `http://localhost:7667`.
+[What it shows, servers without ssh, and what it costs](docs/dashboard.md).
 
 ## Scheduling
 
@@ -217,6 +235,7 @@ bin/noona               starts the command line
 noona/                  the queue: no dependency beside Python
   cli.py                every command
   daemon.py policy.py store.py backend.py limits.py worker.py install.py blackbox.py
+  dashboard/            the web page: its server, its one sampler, and the page itself in web/
   features/             one file per question in the table above, all with the same shape (see its __init__.py)
     inside/             what `noona run --eyetest, --insights, --receipts` loads into your program
 tests/                  no GPU needed; tests/gpu/everything.py runs every feature on a real card
