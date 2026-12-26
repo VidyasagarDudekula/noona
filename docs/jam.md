@@ -51,6 +51,8 @@ written down, and the program frozen, before each test.
   hold on a server 10 % slower or faster, and it states a range: 3 of 3 kept their target on new traffic, a fourth mixture had
   no safe limit. Three are few. In a simulation 1 of 26 broke, without the margin 12 of 36.
 - A limit can cost its own tenant much (once 61 s became 101 s); that number is shown.
+- **A second model**, Qwen2.5 3B with the prefix cache on, three customers of whom one was planted to be in the way: 17,188 s said, 16,374 s real.
+  A limit of one document at a time, really tried there: the others' mean answers came out 7 to 10 % better than promised.
 - The replay of the prefix cache agrees with vLLM 0.9.2's own code in every hit and eviction of 300 random runs.
 
 **Not tested:** other vLLM versions, several servers behind one router, LoRA, speculative decoding, priorities, answers that come

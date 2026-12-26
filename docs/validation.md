@@ -5,6 +5,26 @@ Noona was called gpuq until 25 December 2026. The runs before that day used the 
 The queue's first test on a DGX Spark is at the end. Everything else ran on rented servers with one card, in real virtual
 machines with systemd. Numbers of single features stand on their own pages.
 
+## Version 0.3: jam, preview and a better queue, 26 December 2026
+
+A rented RTX 3090, 24 GB, in a virtual machine with systemd. PyTorch 2.5.1, vLLM 0.9.2, Qwen 2.5 3B.
+
+- All 658 unit tests, with the real PyTorch and the card visible; the four with real systemd services too.
+- `tests/gpu/everything.py`: 21 of 21. 200 of 200 answers computed again, 16,895 of 16,895 word probabilities equal what the server told,
+  the planted sentence found, `check` 5 of 5, duel 6.4 times, eyetest, insights and sources right.
+- **`jam` on a second model** and with the prefix cache on: the documents made the others wait 17,188 s, really 16,374 s. A limit of one
+  document at a time was then really tried: mean answer of the chat 24.2 s promised, 22.4 s real; of the tools 4.8 and 4.3 s.
+- **`preview` with a real model server**, for the first time: a prompt that works a sum out step by step against one that answers at once was
+  called better, the same prompt twice was called too close.
+- **From gpuq to Noona**: 24 of 24 checks, among them a refusal while a job runs and the way back after a failed change.
+- **Power cut with jobs running:** the running job is lost and not started again, the waiting GPU job is held until a person says go, the
+  black box has every second up to 5.9 s before the next boot.
+- **What this run changed.** `preview` waited in the queue for ever, behind a GPU job that waited for the very server `preview` wanted to
+  ask. A job without GPU now passes a blocked one if it takes nothing that one waits for. `sources` took 9 s instead of minutes.
+
+`dial` and `gate` ran only in the unit tests this time; on a real card they ran on 25 December, their code is the same.
+More about the two new commands: [jam](jam.md), [preview](preview.md).
+
 ## The new name, 25 December 2026
 
 A rented RTX 3060, 12 GB, in a virtual machine with systemd. PyTorch 2.5.1, vLLM 0.9.2, Qwen 2.5 3B.
