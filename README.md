@@ -102,14 +102,14 @@ gpuq is started again as it was. The command `gpuq` stays as another name for `n
 | Project fairness | Prefer the project with the lowest current dominant resource share. |
 | Aging | After five minutes, FIFO age overrides that share ranking. |
 | Held reservation | A blocked head job keeps its place against new arrivals. |
-| Bounded backfill | A shorter job may fill a gap only if its enforced deadline plus cleanup fits before the reserved start. |
+| Bounded backfill | A shorter job may fill a gap only if its enforced deadline plus cleanup fits before the reserved start. A job without GPU may also start if there is room for it and the blocked job together, whatever runs: it cannot delay it. |
 | Isolation | `shared`, `gpu`, or `host`; `--exclusive` means `host`. |
 | Quiet window | Exclusive jobs wait for 60 seconds of observed quiet before starting. |
 | Process ownership | One systemd cgroup per job; cancellation and timeout clean up descendants. |
 
 The policy combines dominant-share ranking, aging and conservative backfilling.
 It is a practical heuristic, **not a claim of globally optimal scheduling**.
-Jobs without a time limit are supported; they cannot backfill and do not provide
+Jobs without a time limit are supported; they cannot fill a gap by their deadline and do not provide
 predictable release times. Exclusive jobs form a drain barrier.
 
 `--gb` is peak CPU memory plus file cache in GiB. A GPU job also declares its peak

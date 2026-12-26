@@ -43,6 +43,10 @@ CPU-only work, which is why host isolation is separate from GPU isolation.
    requirements immediately before launch. External blockers do not license
    bypassing the reserved head.
 
+A shared job without GPU may also pass the blocked one if everything that runs, the blocked job and this job fit together in
+all that this job takes (memory, CPUs, a place among the simultaneous jobs). It can then never delay the blocked job, so its
+running time does not matter. Without this rule a program that talks to a model server could wait for ever for that server's end.
+
 The backfill constraint follows the same central idea described by
 [Slurm's scheduling documentation](https://slurm.schedmd.com/sched_config.html):
 fill idle capacity without delaying reserved higher-priority work. This small

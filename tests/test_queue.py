@@ -1,13 +1,15 @@
+import itertools
 import json
 import math
 import os
 from pathlib import Path
+import random
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from noona.policy import DEFAULTS, choose, conflict, memory_fits, validate
+from noona.policy import DEFAULTS, choose, conflict, fits, memory_fits, validate
 from noona.store import Store
 
 
@@ -57,6 +59,46 @@ class PolicyTests(unittest.TestCase):
         active[0]["max_seconds"] = 0
         self.assertIsNone(choose([job("head", gb=80), job("short", gpu=0)],
                                  active, CAP, DEFAULTS, 10, "head")[0])
+
+    def test_a_job_without_gpu_does_not_wait_for_the_card(self):
+        """A server holds the card without a time limit and a GPU job waits. A long CPU job starts, if there is room for all."""
+        active = [job("server", gb=30, gpu=100, gpu_gb=5, started=1, max_seconds=0)]
+        head = job("head", gb=30, gpu=100, gpu_gb=5)
+        small = job("small", gb=10, gpu=0, max_seconds=0)
+        selected, reserved, _ = choose([head, small], active, CAP, DEFAULTS, 10, "head")
+        self.assertEqual((selected["id"], reserved), ("small", "head"))
+        for change in (dict(gb=41), dict(cpus=13), dict(gpu=1), dict(isolation="host")):
+            self.assertIsNone(choose([head, dict(small, **change)], active, CAP, DEFAULTS, 10, "head")[0], change)
+        # nor may small jobs take the last place the head needs
+        self.assertIsNone(choose([head, small], active, CAP, dict(DEFAULTS, max_jobs=2), 10, "head")[0])
+        # shared memory (DGX Spark): the declared GPU memory of the head counts as host memory
+        shared, big = dict(CAP, mem=100), dict(head, gpu_gb=35)
+        self.assertIsNone(choose([big, small], active, shared, DEFAULTS, 10, "head")[0])
+        self.assertEqual(choose([dict(big, gpu_gb=25), small], active, shared, DEFAULTS, 10, "head")[0]["id"], "small")
+
+    def test_harmless_jobs_never_delay_the_head(self):
+        """Whenever the head could start without the jobs that were let past it, it can start with them."""
+        r, let_past = random.Random(1), 0
+        for _ in range(400):
+            capacity = dict(gb=100, cpus=16, gpu=100, gpu_gb=24, **(dict(mem=110) if r.random() < .5 else {}))
+            active = [job(f"a{i}", gb=r.randint(5, 40), cpus=r.randint(1, 6), gpu=50, gpu_gb=r.randint(1, 12), started=1, max_seconds=0)
+                      for i in range(r.randint(1, 3))]
+            head = job("head", gb=r.randint(5, 70), cpus=r.randint(1, 12), gpu=100, gpu_gb=r.randint(8, 24))
+            queued = [job(f"c{i}", gb=r.randint(1, 30), cpus=r.randint(1, 6), gpu=0, submitted=i, max_seconds=0) for i in range(5)]
+            if fits(head, active, capacity, 6):
+                continue
+            running = list(active)
+            while (chosen := choose([head, *queued], running, capacity, dict(DEFAULTS, max_jobs=6), 10, "head")[0]) is not None:
+                self.assertNotEqual(chosen["id"], "head")
+                running.append(chosen)
+                queued.remove(chosen)
+                let_past += 1
+            past = running[len(active):]
+            for count in range(len(active) + 1):
+                for left in itertools.combinations(active, count):
+                    if fits(head, list(left), capacity, 6):
+                        self.assertTrue(fits(head, [*left, *past], capacity, 6))
+        self.assertGreater(let_past, 100)
 
     def test_exclusive_drains_without_backfill(self):
         head = job("head", isolation="host")

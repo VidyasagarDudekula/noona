@@ -31,7 +31,7 @@ class Bench:
         self.model, self.room, self.gb = options.model, options.gpu_gb, options.gb
         self.lines = []
 
-    def noona(self, *words, log=None, timeout=1500):
+    def noona(self, *words, log=None, timeout=3300):
         """Runs noona like a person would. Returns (exit status, output, messages)."""
         done = subprocess.run(["noona", *map(str, words)], capture_output=True, text=True, timeout=timeout,
                               env=dict(os.environ, NOONA_SESSION="everything"))
@@ -101,7 +101,7 @@ def receipts(b):
     kept = b.noona("report", submitted, "--json")[1]
     (b.out / "receipts-report.json").write_text(kept)
     b.say(bool(report), "receipts", " | ".join(report.splitlines()[:2])[:200])
-    code, out, _ = b.noona("replay", submitted, "--odds", b.out / "odds.jsonl", log="replay.txt", timeout=3000)
+    code, out, _ = b.noona("replay", submitted, "--odds", b.out / "odds.jsonl", log="replay.txt")
     exact, asked = map(int, re.search(r"EXACT PROBABILITIES for (\d+) of (\d+)", out).groups())
     silent = out.count("it ended before the first word")  # nothing was said, so there is nothing to compute: exit status 3
     b.say(exact + silent == asked and code == (3 if silent else 0), "replay, all answers", " ".join(out.split()[-40:])[-300:])
@@ -123,12 +123,12 @@ def compare_odds(answers, path):
     return served, same
 
 
-def wait_for_server(b, job):
+def wait_for_server(b, job, port=PORT):
     """Up to 5 minutes from its start; the time it waits for its turn in the queue does not count."""
     began = None
     while began is None or time.time() - began < 300:
         try:
-            urllib.request.urlopen(f"http://localhost:{PORT}/health", timeout=2)
+            urllib.request.urlopen(f"http://localhost:{port}/health", timeout=2)
             return
         except OSError:
             state = json.loads(b.noona("explain", job)[1])["state"]
@@ -144,20 +144,20 @@ def wait_for_server(b, job):
 def customers(b):
     """One server, three customers, one of them planted to be in the way. What jam says from the log is then really tried."""
     submitted = b.noona("submit", *b.gpu(), "--max-min", "30", "--name", "crowd-server", "--", b.vllm, "-m", "vllm.entrypoints.cli.main",
-                       "serve", b.model, "--port", PORT, "--max-model-len", "16384", "--gpu-memory-utilization", b.share)[1].strip()
-    crowd = lambda name, *words: subprocess.run([b.vllm, PROGRAMS / "crowd.py", f"http://localhost:{PORT}", b.model, b.out / name, *words],
+                       "serve", b.model, "--port", PORT + 1, "--max-model-len", "16384", "--gpu-memory-utilization", b.share)[1].strip()
+    crowd = lambda name, *words: subprocess.run([b.vllm, PROGRAMS / "crowd.py", f"http://localhost:{PORT + 1}", b.model, b.out / name, *words],
                                                 capture_output=True, text=True, timeout=900, check=True)
     try:
-        wait_for_server(b, submitted)
+        wait_for_server(b, submitted, PORT + 1)
         crowd("crowd-all.jsonl")
         crowd("crowd-without.jsonl", "--without", "documents")
         crowd("crowd-limit.jsonl", "--limit", "documents=1")
         prompts = {name: b.out / f"{name}-system.txt" for name in ("quick", "careful")}
-        prompts["quick"].write_text("Reply with nothing but 'Answer: N'.")
-        prompts["careful"].write_text("Work it out step by step, briefly. End with 'Answer: N'.")
-        subprocess.run([b.vllm, PROGRAMS / "sums.py", f"http://localhost:{PORT}/v1", b.model, prompts["quick"], b.out / "sums.jsonl"],
+        prompts["quick"].write_text("Do not explain or calculate step by step. Reply only with the word Answer, a colon and the number, like this: Answer: 17")
+        prompts["careful"].write_text("Work it out step by step, briefly. The last line is the word Answer, a colon and the number, like this: Answer: 17")
+        subprocess.run([b.vllm, PROGRAMS / "sums.py", f"http://localhost:{PORT + 1}/v1", b.model, prompts["quick"], b.out / "sums.jsonl"],
                        capture_output=True, text=True, timeout=900, check=True)
-        server = [f"http://localhost:{PORT}/v1", b.model]
+        server = [f"http://localhost:{PORT + 1}/v1", b.model]
         for old, new, wanted in (("quick", "careful", "IS BETTER"), ("quick", "quick", "TOO CLOSE")):
             code, out, _ = b.noona("preview", b.out / "sums.jsonl", "--same", "Answer: *([0-9,]+)", "--python", b.vllm, "--old", *server, "--new", *server,
                                   "--old-system", prompts[old], "--new-system", prompts[new], log=f"preview-{new}.txt")

@@ -156,6 +156,16 @@ def reservation_time(head, active, capacity, config, now):
     return None
 
 
+def harmless(job, head, active, capacity, max_jobs):
+    """True if this job, which uses no GPU, can never delay the head: with all that runs now there is still room for both
+    in everything this job takes. What runs can only become less until the head starts, and whatever else is started in
+    between has to pass the same test with this job counted. So its running time does not matter."""
+    together = active + [job, head]
+    return (not job["gpu"] and len(together) <= max_jobs and not conflict(job, head)
+            and all(sum(amount(j, k) for j in together) <= capacity.get(k, math.inf) + 1e-8
+                    for k in ("mem", "gb", "cpus") if amount(job, k)))
+
+
 def choose(queued, active, capacity, config, now, reserved_id=None, monotonic_now=None):
     if not queued:
         return None, None, "queue empty"
@@ -174,6 +184,11 @@ def choose(queued, active, capacity, config, now, reserved_id=None, monotonic_no
             if (job["id"] != head["id"] and job["isolation"] == "shared" and fits(job, active, capacity, config["max_jobs"])
                     and fits(head, staying + [job], capacity, config["max_jobs"])):
                 return job, head["id"], "fits beside the reserved job, which waits for a job to stop"
+    # A model server may hold the card for days while a GPU job waits; what needs no GPU need not wait with it.
+    for job in ordered:
+        if (job["id"] != head["id"] and job["isolation"] == "shared" and fits(job, active, capacity, config["max_jobs"])
+                and harmless(job, head, active, capacity, config["max_jobs"])):
+            return job, head["id"], "takes nothing the reserved job waits for"
     runtime_now = now if monotonic_now is None else monotonic_now
     deadline = reservation_time(head, active, capacity, config, runtime_now)
     if deadline is not None:
