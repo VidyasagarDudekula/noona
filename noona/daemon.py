@@ -1205,7 +1205,7 @@ class Scheduler:
             if not isinstance(spec[key], str) or len(spec[key]) > 4096 or "\0" in spec[key]:
                 raise ValueError(f"invalid {key}")
         threshold = self.limits["limits"]["session_required_over_gb"]
-        if not spec["session"].strip() and (spec["gpu"] > 0 or (threshold is not None and spec["gb"] > threshold)):
+        if threshold is not None and not spec["session"].strip() and (spec["gpu"] > 0 or spec["gb"] > threshold):
             raise ValueError(f"this job needs a session id (GPU jobs and jobs over {threshold:g} GiB must carry one): "
                              f"set NOONA_SESSION=<id> in the environment or pass --session <id>")
         if not Path(spec["cwd"]).is_dir() or not Path(spec["cwd"]).is_absolute():

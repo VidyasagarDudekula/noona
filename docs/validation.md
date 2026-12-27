@@ -5,6 +5,12 @@ Noona was called gpuq until 25 December 2026. The runs before that day used the 
 The queue's first test on a DGX Spark is at the end. Everything else ran on rented servers with one card, in real virtual
 machines with systemd. Numbers of single features stand on their own pages.
 
+## Before the first publication, 27 December 2026
+
+Three independent reviews, reading only, and a second look at the repairs. Found and repaired: GPU commands copied from these pages were refused for want of a
+session name; behind some proxies the dashboard could be read without its key; a failed installation left a broken service; keys at the edge of a log
+piece were not masked; `run` did not say why it waits. These repairs ran in the unit tests only, not yet on a card.
+
 ## The dashboard, 26 December 2026
 
 A rented RTX 3060, 12 GB, 3 processor cores, in a virtual machine with systemd. Driver 535, PyTorch 2.5.1, vLLM 0.9.2. What was tested of the page itself and
@@ -38,7 +44,7 @@ A rented RTX 3090, 24 GB, in a virtual machine with systemd. PyTorch 2.5.1, vLLM
 - **What this run changed.** `preview` waited in the queue for ever, behind a GPU job that waited for the very server `preview` wanted to
   ask. A job without GPU now passes a blocked one if it takes nothing that one waits for. `sources` took 9 s instead of minutes.
 
-`dial` and `gate` ran only in the unit tests this time; on a real card they ran on 25 December, their code is the same.
+`dial` and `gate` ran only in the unit tests this time; on a real card they ran on 24 and 25 December, before the new name.
 More about the two new commands: [jam](jam.md), [preview](preview.md).
 
 ## The new name, 25 December 2026
@@ -134,27 +140,6 @@ cgroup v2, NVIDIA GB10 with shared host/GPU memory.
   cancellation cleanup of detached descendants; abrupt daemon death/restart with
   the same job completing exactly once and filtered completion events replayed.
   No GPU work was run by these tests.
-
-Live legacy training is preserved during deployment. New admission waits for its
-queue to drain. These tests establish scheduler/lifecycle behavior; they do not
-establish throughput improvements or uncontaminated benchmark timing on a busy
-host. Hardware utilization comparisons require representative workload traces and
-measured solo/concurrent baselines.
-
-Deployment checks:
-
-- Installed command works from `/tmp`, independent of the source repositories.
-- `noona.service` is enabled and active; user lingering was already enabled.
-- Production telemetry detects the single GPU and all three currently running
-  legacy GPU processes. Five live legacy tickets hold new admissions.
-- A maintenance submission stayed queued with the legacy-drain reason and was
-  cancelled before start; no legacy job was stopped or resubmitted.
-- The old repository entry point forwards future `run` calls to the installed command.
-- The final suite passed all 26 tests, including monotonic-clock backfill bounds.
-
-No end-to-end GPU workload or throughput comparison was run during deployment,
-because preserving existing training takes priority. Real job-service execution
-was validated with CPU-only workloads, and GPU telemetry was checked read-only.
 
 GitHub CI also passed the portable suite on Python 3.10, 3.12 and 3.13.
 The four local systemd tests are intentionally skipped on hosted CI.

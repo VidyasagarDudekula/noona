@@ -2,7 +2,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import socket
+import subprocess
 import sys
 import time
 import uuid
@@ -45,7 +47,11 @@ A waiting CLI can signal completion to its caller; waking a chat needs host supp
 def rpc(home, request):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(40)
-        client.connect(str(Path(home) / "queue.sock"))
+        try:
+            client.connect(str(Path(home) / "queue.sock"))
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            raise type(exc)(exc.errno, "the queue is not running (systemctl --user status noona.service; "
+                            "not installed yet: bin/noona install). No answer at", str(Path(home) / "queue.sock")) from None
         client.sendall(json.dumps(request).encode() + b"\n")
         with client.makefile("rb") as stream:
             response = json.loads(stream.readline())
@@ -114,10 +120,14 @@ def follow_job(home, identifier, stream):
     """Blocks until the job has ended, passing its output on if asked to. Returns its final record."""
     job = read_rpc(home, dict(op="get", id=identifier))
     identifier = job["id"]
-    offset = 0
+    offset, told = 0, None
     while job["state"] not in TERMINAL:
         if stream:
             offset = pump_log(home, identifier, offset)
+            why = re.sub(r"[0-9.]+", "", job.get("reason") or "")  # a countdown in it is not a new reason
+            if job["state"] == "queued" and why not in ("", "queued", told):
+                print(f"[noona] waiting: {job['reason']}", file=sys.stderr)
+                told = why
         job = read_rpc(home, dict(op="wait", id=identifier, timeout=1 if stream else 25))
     if stream:
         pump_log(home, identifier, offset)
@@ -176,11 +186,17 @@ def wait_job(home, identifier, stream=False, json_output=False, notices=()):
     return exit_status(job)
 
 
+def default_session():
+    """Agents have to name themselves; a person who types the command need not."""
+    return os.environ.get("NOONA_SESSION") or ("terminal" if sys.stdin and sys.stdin.isatty() else "")
+
+
 def job_options(p):
     """What every job can say about itself, whether it is a command of the user or a feature of noona."""
     p.add_argument("--name", default="job")
     p.add_argument("--owner", default=os.environ.get("NOONA_OWNER", os.environ.get("USER", "local")))
-    p.add_argument("--session", default=os.environ.get("NOONA_SESSION", ""))
+    p.add_argument("--session", default=default_session(), help="which chat, script or person this job belongs to "
+                   "(default: NOONA_SESSION, or 'terminal' for a command typed in one)")
     p.add_argument("--project", default=os.environ.get("NOONA_PROJECT", str(Path.cwd())))
     p.add_argument("--gb", type=float, default=None, help=f"peak CPU + cache memory in GiB (default {DEFAULT_GB}; GPU memory: --gpu-gb)")
     p.add_argument("--cpus", type=float, default=None, help="CPU limit (default 4, or all a smaller machine offers)")
@@ -433,10 +449,15 @@ def main(argv=None):
                     return 0
         status = rpc(home, dict(op="status", history=args.action in ("history", "log"),
                                 limit=getattr(args, "limit", 20)))
+        if args.action == "doctor":
+            print(json.dumps(status if args.json else {k: v for k, v in status.items() if k != "jobs"}, indent=2))
+            trouble = [x for x in ((status.get("telemetry") or {}).get("gpu_error"), status.get("limits_error"), status.get("error"),
+                                   (status.get("safe_mode") or {}).get("reason")) if x]
+            print("noona: " + ("NOT READY for GPU jobs: " + "; ".join(trouble) if trouble else
+                               "ready" + (", but paused: noona resume" if status["paused"] else "")), file=sys.stderr)
+            return 1 if trouble else 0
         if args.json:
             print(json.dumps(status, indent=2))
-        elif args.action == "doctor":
-            print(json.dumps({k: v for k, v in status.items() if k != "jobs"}, indent=2))
         else:
             terminal = args.action in ("history", "log")
             jobs = [j for j in status["jobs"] if (j["state"] in TERMINAL) == terminal]
@@ -474,6 +495,6 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\n[noona] detached; submitted jobs continue. Use noona cancel ID to stop one.", file=sys.stderr)
         return 130
-    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"noona: {exc}", file=sys.stderr)
         return 2

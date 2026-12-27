@@ -98,10 +98,10 @@ class Case(unittest.TestCase):
 
 
 class Served(Case):
-    def serve(self, peer=None):
+    def serve(self, peer=None, public=False):
         sampler = self.sampler()
         app = server.App(data_module.Data(self.home), sampler, "the-key", **({"peer": peer} if peer else {}))
-        app.start(False, [0])
+        app.start(public, [0])
         self.addCleanup(app.close)
         return app
 
@@ -125,6 +125,33 @@ class Access(Served):
             self.assertEqual(status, 200, host)
         self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
         self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+    def test_a_public_page_needs_the_key_even_from_this_account(self):
+        app = self.serve(public=True)  # a proxy that runs as us and hides itself would look just like this
+        for host in (None, "localhost:1234"):
+            self.assertEqual(self.get(app, "/api/now", host=host)[0], 403)
+        self.assertEqual(self.get(app, "/api/now", Cookie=f"noona_key_{app.port}=the-key")[0], 200)
+
+    def test_a_log_is_masked_wherever_a_piece_of_it_begins(self):
+        job, data = self.job(), data_module.Data(self.home)
+        whole = "ok\nrun --api-key sk-abcdefgh next\n"
+        (self.home / "jobs" / job["id"] / "output.log").write_text(whole)
+        for start in range(len(whole) + 1):
+            text = data.log(job["id"], start)["text"]
+            self.assertFalse(set("abcdfgh") & set(text.replace("--api-key", "").replace("api-key", "").replace("pi-key", "")), (start, text))
+        self.assertEqual(data.log(job["id"], 0)["text"], "ok\nrun --api-key *** next\n")
+
+    def test_a_log_is_masked_wherever_a_piece_of_it_ends(self):
+        job, data = self.job(), data_module.Data(self.home)
+        for quote in ("", "'", '"'):
+            whole = f"MY_TOKEN={quote}0123456789{quote} next\n"
+            path = self.home / "jobs" / job["id"] / "output.log"
+            for end in range(len(whole) + 1):  # the job is still writing this line
+                path.write_text(whole[:end])
+                first = data.log(job["id"], 0)
+                path.write_text(whole)
+                text = first["text"] + data.log(job["id"], first["to"])["text"]
+                self.assertFalse(set("0123456789") & set(text), (quote, end, text))
 
     def test_foreign_host_needs_the_key(self):
         app = self.serve()

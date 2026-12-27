@@ -725,11 +725,20 @@ class B10SessionRequired(CrashGateBase):
             refused("gpu=0 gb=32 job (threshold 16)", session="", gpu=0, gb=32)
         with self.subTest("CLI with no NOONA_SESSION in the environment"):
             # gpu_gb is added in the rpc, so this subtest does not depend on B2's --gpu-gb flag.
-            code, out, err = self.cli(["submit", "--gpu-share", "50", "--gb", "8", "--", "true"],
-                                      lambda home, req: s.handle(dict(req, gpu_gb=10)))
+            with patch("sys.stdin", None):  # an agent; a person at a terminal gets the session "terminal"
+                code, out, err = self.cli(["submit", "--gpu-share", "50", "--gb", "8", "--", "true"],
+                                          lambda home, req: s.handle(dict(req, gpu_gb=10)))
             self.assertNotEqual(code, 0, f"B10: `noona submit --gpu-share 50` without a session exited 0 "
                                          f"(job {out.strip()[:12]})")
             self.assertTrue("NOONA_SESSION" in err or "--session" in err, err)
+        with self.subTest("a person at a terminal need not name a session"), \
+                patch.dict(os.environ), patch("sys.stdin") as stdin:
+            os.environ.pop("NOONA_SESSION", None)
+            stdin.isatty.return_value = True
+            code, out, err = self.cli(["submit", "--gpu-share", "50", "--gb", "8", "--", "true"],
+                                      lambda home, req: s.handle(dict(req, gpu_gb=10)))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(s.store.get(out.strip())["session"], "terminal")
         with self.subTest("small CPU job without a session is still accepted"):
             self.assertEqual(s.handle(request(session="", gpu=0, gb=4))["state"], "queued")
         with self.subTest("GPU job with a session is accepted"):

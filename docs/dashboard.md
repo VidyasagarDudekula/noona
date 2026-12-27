@@ -65,7 +65,8 @@ and processors shown are those the container may use, as far as its cgroup says.
 ## Who may look
 
 Without the key only your own account (or root) on the same machine, asking for `localhost`. Another user of the machine, another website in your
-browser and a request through a proxy are refused. The page answers questions and has no way to change anything. Keys and passwords in
+browser and a request that says it comes through a proxy are refused. A proxy that you run yourself under your own account and that hides itself
+looks like you: for anything that can be reached from outside use `--public`, where nobody gets in without the key. The page answers questions and has no way to change anything. Keys and passwords in
 commands, logs and results are masked where they are recognised (`--api-key ...`, `HF_TOKEN=...`), which is a help and not a guarantee. The environment of a job
 is never read.
 

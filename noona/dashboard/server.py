@@ -1,7 +1,8 @@
 """The web server: GET only, a handful of JSON answers and the static page.
 
-Who may look without the key: this account (or root) on this machine, asking for localhost. Everybody else, and whatever
-comes through a proxy or a tunnel, needs the key."""
+Who may look without the key: this account (or root) on this machine, asking for localhost. Everybody else needs the key,
+and so does whatever says that it comes through a proxy. A proxy that runs as us and says nothing looks like us, so with
+--public, which is meant to be reached from outside, there is no way in without the key at all."""
 import hashlib
 import hmac
 import http.server
@@ -96,7 +97,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def local(self):
         """Same machine, same account (or root), asking for localhost. A foreign Host is DNS rebinding or a proxy, and a
         proxy that runs as us and rewrites Host still says so in its headers."""
-        if any(name in self.headers for name in PROXY_HEADERS):
+        if self.server.app.public or any(name in self.headers for name in PROXY_HEADERS):
             return False
         host = (self.headers.get("Host") or "").lower()
         host = host.split("]")[0] + "]" if host.startswith("[") else host.split(":")[0]
@@ -241,10 +242,11 @@ def listen(app, public, ports):
 class App:
     def __init__(self, data, sampler, key, peer=peer_uid):
         self.data, self.sampler, self.key, self.peer_uid = data, sampler, key, peer
-        self.port, self.servers = None, []
+        self.port, self.servers, self.public = None, [], False
         self.slots = threading.BoundedSemaphore(MOST_CONNECTIONS)
 
     def start(self, public, ports):
+        self.public = public
         self.servers, self.port = listen(self, public, ports)
         self.sampler.start()
         for server in self.servers:
@@ -272,7 +274,7 @@ class App:
         return dict(time=time.time(), host=sampler.host.value, gpu_error=sampler.error,
                     driver=sampler.gpus[0]["driver"] if sampler.gpus else None,
                     shared_memory=bool(gpus) and all(g["mem_total_gb"] is None for g in gpus),
-                    gpus=gpus, queue=queue, jobs=jobs, projects=self.data.projects(),
+                    gpus=gpus, queue=queue, jobs=jobs, projects=self.data.projects(), finished=self.data.last_finished(),
                     version=__version__)
 
     def processes(self, gpus):

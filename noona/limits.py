@@ -1,6 +1,6 @@
 """Owner limits: built-in defaults, a root-owned system file, and a user file that may only tighten.
 
-Not wired into the daemon yet. load_limits() never falls back silently: every file it ignores,
+load_limits() never falls back silently: every file it ignores,
 and every user value it does not apply, is reported in "notes".
 """
 import json
@@ -15,13 +15,14 @@ SYSTEM_PATH = Path("/etc/noona/policy.json")
 DEFAULTS = dict(
     max_job_gpu_gb=80.4,            # GPU memory of one job (util .66 of 121.7 GiB is 80.32)
     max_total_gpu_gb=80.4,          # GPU memory of all running jobs together, shared mode included
-    session_required_over_gb=16.0,  # jobs with gb above this need a session (GPU jobs always do)
+    session_required_over_gb=16.0,  # jobs with gb above this, and all GPU jobs, need a session
     max_gpu_job_cpu_gb=None,        # CPU + cache GiB of a GPU job: undecided, needs a measured run
     max_job_gb=None,                # CPU + cache GiB of any job: no owner number
     max_total_gb=None,              # CPU + cache GiB of all running jobs: no owner number
 )
 # A card with its own memory is limited by its size; the two GPU numbers above are for a GPU that shares host RAM.
-SEPARATE_MEMORY_DEFAULTS = dict(DEFAULTS, max_job_gpu_gb=None, max_total_gpu_gb=None)
+# There a job without a session is no danger either: one job cannot take the whole machine down.
+SEPARATE_MEMORY_DEFAULTS = dict(DEFAULTS, max_job_gpu_gb=None, max_total_gpu_gb=None, session_required_over_gb=None)
 
 
 class LimitsError(ValueError):

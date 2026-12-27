@@ -99,7 +99,7 @@ def public_links(port, key, env):
         if outside and env.get("PUBLIC_IPADDR"):
             return [f"  http://{env['PUBLIC_IPADDR']}:{outside}/?key={key}"]
         return ["This instance has no free open port for it. Reach it through your ssh command:",
-                f"  ssh ... -L {port}:localhost:{port}   then http://localhost:{port}",
+                f"  ssh ... -L {port}:localhost:{port}   then http://localhost:{port}/?key={key}",
                 f"or add a tunnel to http://localhost:{port} in the Instance Portal and append /?key={key}"]
     if env.get("RUNPOD_POD_ID"):
         return [f"  https://{env['RUNPOD_POD_ID']}-{port}.proxy.runpod.net/?key={key}",

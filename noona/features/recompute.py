@@ -147,6 +147,7 @@ def card_share(budget_gb, card_gb, server_share=None):
 def start_engine(settings, server_share=None):
     """vLLM in this very process, so that single steps can be given to it by hand: (the LLM, its model runner)."""
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
+    os.environ["VLLM_NO_USAGE_STATS"] = "1"  # vLLM would tell its makers about the machine and the model
     os.environ.pop("NOONA_LOOK", None)  # typed inside a job with --receipts: this engine is not to be recorded
     import torch
     from vllm import LLM

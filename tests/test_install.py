@@ -17,6 +17,7 @@ class InstallTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home, self.asked, self.ready = Path(folder.name), [], True
+        self.manager, self.linger = True, "Linger=yes"
         self.active, self.jobs = set(), []
         for target, name, value in ((install.Path, "home", staticmethod(lambda: self.home)),
                                     (install.subprocess, "run", self.systemd),
@@ -26,7 +27,11 @@ class InstallTests(unittest.TestCase):
             self.addCleanup(replaced.stop)
 
     def systemd(self, argv, **options):
+        if argv[0] == "loginctl":
+            return subprocess.CompletedProcess(argv, 0, stdout=self.linger)
         word, *units = argv[2:]
+        if word == "show-environment":
+            return subprocess.CompletedProcess(argv, int(not self.manager), stdout="", stderr="Failed to connect to bus")
         if word == "is-active":
             return subprocess.CompletedProcess(argv, 0 if units[-1] in self.active else 3)
         if word == "list-units":
@@ -80,6 +85,40 @@ class InstallTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "did not become ready"):
                 self.install()
         self.assertEqual((self.home / ".local/bin/noona").resolve(), old)
+
+    def test_an_update_that_does_not_come_up_gives_way_to_the_release_before(self):
+        self.install()
+        before, self.ready = self.unit("noona.service").read_text(), False
+        self.asked.clear()
+        with patch.object(time, "sleep", lambda s: None), patch.object(time, "monotonic", iter(range(0, 1000, 6)).__next__):
+            with self.assertRaisesRegex(RuntimeError, "did not become ready"), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.install()
+        self.assertEqual(self.unit("noona.service").read_text(), before)
+        self.assertEqual(self.asked[-2:], [["daemon-reload"], ["restart", "noona.service"]])
+        self.assertIn("runs again", err.getvalue())
+
+    def test_a_first_installation_that_does_not_come_up_leaves_no_service(self):
+        self.ready = False
+        with patch.object(time, "sleep", lambda s: None), patch.object(time, "monotonic", iter(range(0, 1000, 6)).__next__):
+            with self.assertRaisesRegex(RuntimeError, "did not become ready"):
+                self.install()
+        self.assertFalse(self.unit("noona.service").exists())
+        self.assertEqual(self.active, set())
+        self.assertEqual(self.asked[-2:], [["disable", "--now", "noona.service"], ["daemon-reload"]])
+
+    def test_nothing_is_written_where_the_queue_cannot_run(self):
+        self.manager = False
+        with self.assertRaisesRegex(RuntimeError, "Failed to connect to bus.*Nothing was installed"):
+            self.install()
+        self.manager = True
+        with self.assertRaisesRegex(RuntimeError, "too long for a Unix socket"):
+            install.install(str(self.home / ("long" * 30)))
+        self.assertEqual((list(self.home.iterdir()), self.asked), ([], []))
+
+    def test_it_says_that_a_logout_ends_the_queue(self):
+        self.assertNotIn("enable-linger", self.install())
+        self.linger = "Linger=no"
+        self.assertIn("sudo loginctl enable-linger", self.install())
 
     def gpuq_is_installed(self, active=("gpuq.service",), blackbox=False):
         old = self.home / ".local/state/gpuq"

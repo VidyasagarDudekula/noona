@@ -13,35 +13,37 @@ with its loading repaired.
 
 Noona is a job queue for a single Linux machine with one NVIDIA GPU. Every program that needs the card asks the queue,
 says how much memory it wants, and starts when there is room. Because all the work passes through one place, Noona can also
-answer the questions that are hard to answer later:
+answer the questions that are hard to answer later (what needs the card also takes `--gpu-share` and `--gpu-gb`; the pages have whole examples):
 
 | Question | Command | More |
 | --- | --- | --- |
 | Is B really faster than A? | `noona duel -- A -- B` | [duel](docs/duel.md) |
 | What can my model see that it should not? | `noona run --eyetest -- ...` | [eyetest](docs/eyetest.md) |
 | What does my language model job waste? | `noona run --insights -- ...` | [insights](docs/insights.md) |
-| What exactly did my model server answer on Tuesday? | `noona run --receipts -- vllm serve ...`, then `noona replay JOB` | [replay](docs/replay.md) |
-| Which sentence caused that wrong answer? | `noona why JOB ANSWER --good '48'` | [replay](docs/replay.md) |
+| What exactly did my model server answer on Tuesday? (vLLM 0.9.2) | `noona run --receipts -- vllm serve ...`, then `noona replay JOB` | [replay](docs/replay.md) |
+| Which sentence caused that wrong answer? (vLLM 0.9.2) | `noona why JOB ANSWER --good '48'` | [replay](docs/replay.md) |
 | Does my training script train what I think? | `noona check job.json -- train.py` | [check](docs/check.md) |
 | Which data source gave or took an ability? | `noona sources rows.jsonl --by vendor -- ./train.sh` | [fine-tunes](docs/fine-tunes.md) |
 | My fine-tune forgot something. How far must I turn it down? | `noona dial GOOD BAD tests.jsonl` | [fine-tunes](docs/fine-tunes.md) |
-| Can the fine-tune answer only its own jobs? | `noona gate MODEL ADAPTER jobs.jsonl` | [fine-tunes](docs/fine-tunes.md) |
+| Can the fine-tune answer only its own jobs? | `noona gate MODEL ADAPTER jobs.jsonl --write DIR` | [fine-tunes](docs/fine-tunes.md) |
 | Which customer makes all the others wait on my model server? | `noona jam log.jsonl --kv-tokens 96144` | [jam](docs/jam.md) |
 | Will people like the new version better? | `noona preview log.jsonl --old URL MODEL --new URL MODEL` | [preview](docs/preview.md) |
 | What is the card doing, and what did it do all day? | `noona dashboard` | [dashboard](docs/dashboard.md) |
 | Why did the machine go down? | `noona blackbox --last-boot` | [below](#why-did-the-machine-go-down) |
 
-Three rules hold for all of them. The program you look into stays **unchanged**. Every finding is shown by **running** something, or by playing
+Three rules hold for all of them. Your program stays **unchanged**: where Noona looks inside, it loads its own code beside yours when the job starts. Every finding is shown by **running** something, or by playing
 it again (`jam`) or asking again (`preview`), not by a rule of thumb. And every page says what was **measured**, on what, and what was not tested.
 
 Each is an ordinary job: it waits for its turn, declares its memory and can be cancelled. `noona report ID` shows what was
 found again, with `--json` as numbers. The exit status means the same everywhere: 0 the good answer, 3 another answer, 4 it
-could not be tested. Nothing leaves the machine; only `preview` talks to a server, the one you name.
+could not be tested, 5 still running. Noona sends nothing about you or your work to anybody. The network is used where you ask for it: `preview` talks to the servers
+you name, a model given by its Hugging Face name is downloaded from there, and `dashboard --public` shows the page to whoever has its link.
 
 ## Start here
 
 Requires Linux, Python 3.10+, a working **systemd user manager**, cgroup v2 resource
-controllers, and `nvidia-smi`. The current implementation targets one GPU and one
+controllers, and `nvidia-smi`. That means a real or virtual machine: most rented **containers** (Docker, RunPod, the usual Vast.ai
+instance) have no systemd, so there only the dashboard works. The current implementation targets one GPU and one
 cooperating Linux account. It is not a multi-user cluster scheduler.
 
 ```sh
@@ -57,9 +59,11 @@ environment, the one with PyTorch or vLLM: activate it, or name it with `--pytho
 Installation copies a versioned release into `~/.local/share/noona`, creates
 `~/.local/bin/noona`, and enables `noona.service` in the systemd user manager.
 The checkout can move or disappear without breaking the installation. Previous
-launchers and service definitions are backed up. Enable user lingering through
-normal host administration if jobs must survive logout; installation does not
-change host login policy.
+launchers and service definitions are backed up. Without lingering the queue and its
+jobs end when you log out: `sudo loginctl enable-linger $USER` keeps them. If you install from a virtual
+environment, the service uses that Python, so do not delete it.
+
+While a program outside Noona uses the card (Ollama, a notebook, a running training), GPU jobs wait; `noona status` says so.
 
 From **any** repository:
 
@@ -79,7 +83,7 @@ use `noona cancel ID`. Names may repeat; use the returned ID for automation.
 ```sh
 # Bandwidth/latency measurements: no other queued CPU or GPU workload.
 noona run --name bandwidth --project kernels --owner agent-two --session test-4 \
-  --gb 8 --cpus 4 --exclusive --gpu-share 100 --max-min 5 -- ./benchmark
+  --gb 8 --cpus 4 --exclusive --gpu-share 100 --gpu-gb 8 --max-min 5 -- ./benchmark
 
 # GPU alone, while CPU-only jobs may coexist.
 noona submit --name gpu-alone --gb 16 --cpus 4 --isolation gpu --gpu-gb 20 -- ./experiment
@@ -90,6 +94,9 @@ noona submit --name prepare --gb 4 --cpus 2 --cpu-only -- ./prepare-data
 # Successful dependencies and safe retry of an identical submission.
 noona submit --after "$id" --key eval-task-123 --gb 4 --cpus 2 -- ./evaluate
 ```
+
+`--session` says which chat, script or person a job belongs to. Typed in a terminal it may be left out. Where the GPU shares the RAM
+(DGX Spark) a script or an agent has to give it for GPU jobs and big ones, or set `NOONA_SESSION`.
 
 These settings describe resources and isolation, not allowed research topics,
 models, commands, repositories, or experiment choices.
@@ -138,8 +145,8 @@ light jobs can request 50 each, or four can request 25 each. Actual throughput
 must be measured. Shared execution does not guarantee speedup.
 
 Default capacity is host RAM minus 12 GiB (with a card that has its own memory:
-minus a tenth of the RAM, 2 to 12 GiB, and the card's memory minus 0.5 GiB), online CPUs minus 2, four simultaneous
-jobs, and 100 GPU share units. Job defaults are 12 GiB, four CPUs and no GPU.
+minus a tenth of the RAM, 2 to 12 GiB, and the card's memory minus 0.5 GiB), online CPUs minus 2 (on a small machine minus an eighth), four simultaneous
+jobs (16 with a card that has its own memory), and 100 GPU share units. Job defaults are 12 GiB, four CPUs and no GPU.
 All defaults can be inspected with `doctor`. Edit the numeric settings in
 `~/.local/state/noona/config.json` and restart `noona.service` to tune host policy;
 safety settings there may only be tightened (see the design notes).
@@ -187,6 +194,7 @@ noona logs ID --follow
 noona pause                  # pause admissions; running jobs continue
 noona resume
 noona cancel ID              # only the selected job's cgroup
+noona release                # after a crash with jobs running, GPU jobs are held until you say this
 systemctl --user status noona.service
 journalctl --user -u noona.service
 ```

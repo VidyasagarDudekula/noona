@@ -10,6 +10,7 @@ function route() {
   const [, kind, id] = location.hash.split('/');
   const name = kind === 'job' && id ? 'job' : kind === 'found' ? 'found' : 'now';
   if (!app.now) return;
+  if (app.view) app.view.gone = true;
   app.view = name === 'job' ? new JobView(app, decodeURIComponent(id)) : name === 'found' ? new FoundView() : new NowView(app);
   main.replaceChildren(app.view.node);
   app.view.update(app.now);
@@ -26,7 +27,7 @@ function show(now) {
   document.getElementById('where').textContent = [host.name, now.gpus?.length > 1 ? `${now.gpus.length} cards` : card?.name, host.container ? 'container' : null].filter(Boolean).join(' · ');
   document.title = `${sentence(now).title} · Noona`;
   document.getElementById('footer').textContent = `Noona ${now.version || ''}  ·  ${location.host}  ·  Read only. noona dashboard off takes this page down.`;
-  const next = (now.jobs || []).map(j => j.id + j.state).join();
+  const next = `${(now.jobs || []).map(j => j.id + j.state).join()} ${now.finished}`;
   if (first) route();
   else {
     app.view.update(now);

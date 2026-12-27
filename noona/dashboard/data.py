@@ -21,17 +21,29 @@ ACTIVE = ("starting", "running", "stopping")
 UNFINISHED = "('queued','starting','running','stopping')"
 JOB_ID = re.compile(r"[0-9a-f]{32}")
 LOG_MOST = 256 * 1024
+LOOK_BACK = 8192                 # a piece of a log is masked with so much of what stands before it
 BUSY = 15.0                      # so long may the queue be too busy to answer before the page says so
 REPORT_MOST = 64 * 1024 ** 2     # a report or receipts file larger than this is not summed up for the page
 LIST_MOST, STRING_MOST, TEXT_MOST = 2000, 4000, 200_000  # a result sent to the page does not grow without limit
 SECRET_FLAG = re.compile(r"--(?:api[-_]key|hf[-_]token|token|password)")
 SECRET = re.compile(r"(--(?:api[-_]key|hf[-_]token|token|password)(?:=|\s+)|\b[A-Za-z0-9_]*_(?:TOKEN|KEY|SECRET|PASSWORD)=)"
-                    r"(\"[^\"]*\"|'[^']*'|[^\s\"']+)")
+                    r"(\"[^\"]*(?:\"|\Z)|'[^']*(?:'|\Z)|[^\s\"']+)")  # a quote still open at the end hides all that follows
 
 
 def mask(text):
     """Best effort: keys and passwords in commands and logs are not shown."""
     return SECRET.sub(r"\1***", text)
+
+
+def mask_from(text, start):
+    """text[start:] masked, with what stands before it taken into account: a piece of a log may begin inside a password."""
+    out = []
+    for match in SECRET.finditer(text):
+        first, last = match.span(2)
+        if last > start:
+            out += [text[start:first], "***"]
+            start = last
+    return "".join(out) + text[start:]
 
 
 def tidy(value):
@@ -221,6 +233,11 @@ class Data:
         return [dict({key: job.get(key) for key in keys}, name=shown_name(job), gpu_share=job.get("gpu"), found=self.found(job["id"]))
                 for job in (json.loads(row[0]) for row in reversed(rows))]
 
+    def last_finished(self):
+        """Changes whenever a job ends, also one so short that the page never saw it run."""
+        rows = self.select(f"SELECT count(*), max(json_extract(data, '$.ended')) FROM jobs WHERE json_extract(data, '$.state') NOT IN {UNFINISHED}", ())
+        return list(rows[0]) if rows else None
+
     def jobs(self, before=None, limit=50):
         limit = min(200, max(1, limit))
         rows = self.select(f"SELECT rowid, data FROM jobs WHERE json_extract(data, '$.state') NOT IN {UNFINISHED} "
@@ -308,17 +325,20 @@ class Data:
             start = min(size, max(0, start))
             stream.seek(start)
             chunk = stream.read(LOG_MOST)
+            stream.seek(max(0, start - LOOK_BACK))
+            before = stream.read(start - max(0, start - LOOK_BACK))
         skip = 0
         while start and skip < len(chunk) and chunk[skip] & 0xC0 == 0x80:  # not in the middle of a character
             skip += 1
-        chunk, start = chunk[skip:], start + skip
+        before, chunk, start = before + chunk[:skip], chunk[skip:], start + skip
         for back in range(1, min(4, len(chunk)) + 1):  # keep an unfinished last character for the next call
             byte = chunk[-back]
             if byte & 0xC0 != 0x80:
                 if byte >= 0xC0 and back < (2 if byte < 0xE0 else 3 if byte < 0xF0 else 4):
                     chunk = chunk[:-back]
                 break
-        return dict(text=mask(chunk.decode("utf-8", "replace")), to=start + len(chunk), size=size, **{"from": start})
+        before = before.decode("utf-8", "replace")
+        return dict(text=mask_from(before + chunk.decode("utf-8", "replace"), len(before)), to=start + len(chunk), size=size, **{"from": start})
 
     def blackbox(self):
         """What happened before the machine went down, asked once, when somebody first looks."""

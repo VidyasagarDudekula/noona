@@ -329,7 +329,7 @@ export class JobView {
       for (const k of slowed) lines.push(`The clock was held back by ${names[k]} for ${Math.round(held[k] * 100)} % of this run.`);
       if (!slowed.length) lines.push('Nothing held the clock back.');
       if (c.others) lines.push(`${c.others} other GPU ${c.others > 1 ? 'jobs' : 'job'} ran at some time meanwhile, so these numbers are the card's, not this job's alone.`);
-      if (job.ended && asked && peak && asked > 1.5 * peak + 1) lines.push(`It asked for ${gb(asked)} GB of the card and never held more than ${gb(peak)}: a smaller --gpu-gb would leave room for others.`);
+      if (job.ended && asked && peak && asked > 1.5 * peak + 1) lines.push(`It asked for ${gb(asked)} GB of the card; the most seen was ${gb(peak)}. A smaller --gpu-gb would leave room for others, but it is read every 2 s: a shorter peak is not in it.`);
       this.cardWords.append(h('section', {}, h('h2', {}, 'What the card did'), this.idleWords = h('p', { hidden: true }), lines.map(t => h('p', {}, t))));
     }
 
@@ -373,6 +373,7 @@ export class JobView {
       const bottom = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 8 || !known(this.end);
       if (known(this.end) && data.size < this.end) this.text = '';
       if (!known(this.end) && data.from > 0) this.cut = data.from;
+      this.more = known(this.end) && data.to > this.end && data.to < data.size;  // one answer holds only so much
       this.end = data.to;
       if (data.text) {
         this.text = (this.text + data.text).slice(-200000);
@@ -388,12 +389,14 @@ export class JobView {
     } finally {
       this.reading = false;
     }
+    if (this.more && !this.gone && !document.hidden) setTimeout(() => { if (!this.gone) this.loadLog(); }, 100);
   }
 
   draw() {}
   update() {
     const now = this.app.now;
     if (now) this.picture.live({ gpus: now.gpus || [], ramUsed: now.host.mem_used_gb });
+    if (this.job?.ended && this.more) this.loadLog();
     if (this.job && !this.job.ended) {
       this.loadLog();
       if (Date.now() - (this.looked || 0) > 10000) { this.looked = Date.now(); this.load(); }
@@ -416,9 +419,10 @@ export class FoundView {
   async changed() {
     let data;
     try { data = await get('api/findings'); } catch (error) { console.warn(error.message); return; }
-    const key = JSON.stringify(data.findings.map(f => [f.job, f.feature, f.exit_code, f.headline]));
+    const key = JSON.stringify(data.findings.map(f => [f.job, f.feature, f.exit_code, f.ended, f.headline]));
     if (key === this.key) return;
     this.key = key;
+    this.cache.clear();  // a report that was read while its job ran is out of date
     if (!data.findings.length) {
       this.filters.replaceChildren();
       this.list.replaceChildren(h('p', {}, 'Nothing yet. A finding appears when a job asks a question, for example:'),

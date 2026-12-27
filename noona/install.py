@@ -56,6 +56,27 @@ def systemctl(*words):
     subprocess.run(["systemctl", "--user", *words], check=True)
 
 
+def need_user_manager():
+    """Before anything is written: without it the queue cannot start."""
+    try:
+        found = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True, timeout=20)
+        why = "" if found.returncode == 0 else found.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        found, why = None, str(exc)
+    if found is None or found.returncode:
+        raise RuntimeError(f"the queue needs a systemd user manager, and here none answers ({why}). Nothing was installed. Most "
+                           "containers have none (rent a virtual machine instead); WSL needs systemd=true in /etc/wsl.conf; after "
+                           "su or sudo, log in directly. noona dashboard works without it")
+
+
+def lingers():
+    try:
+        told = subprocess.run(["loginctl", "show-user", str(os.getuid()), "--property=Linger"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # unknown: no false alarm
+    return (told.stdout or "").strip() != "Linger=no"
+
+
 def write_unit(name, text, backup, **values):
     """Puts a unit file in place in one step and keeps the one that was there."""
     unit = Path.home() / ".config/systemd/user" / name
@@ -189,6 +210,10 @@ def point(link, entry, stamp):
 
 
 def install(state_home, blackbox=False):
+    need_user_manager()
+    if len(os.fsencode(str(Path(state_home) / "queue.sock"))) > 107:
+        raise RuntimeError(f"the path of the state folder is too long for a Unix socket: {state_home}. Nothing was installed. "
+                           "Name a shorter one with --home")
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     root = Path.home() / ".local/share/noona"
     entry = copy_release(root, stamp)
@@ -203,16 +228,27 @@ def install(state_home, blackbox=False):
     elif target.exists():
         shutil.copy2(target, backup)
 
+    kept, unit = root / ("previous-service-" + stamp), Path.home() / ".config/systemd/user/noona.service"
+    was_up = active("noona.service")
     switch = Switch(state_home, root, stamp)
     switch.begin()
     try:
-        write_unit("noona.service", QUEUE_UNIT, root / ("previous-service-" + stamp), **values)
+        write_unit("noona.service", QUEUE_UNIT, kept, **values)
         systemctl("daemon-reload")
         systemctl("enable", "noona.service")
         systemctl("restart", "noona.service")
         wait_until_ready(state_home)
     except BaseException:
         switch.back_out()
+        if kept.exists():  # an update that does not come up: the release before it goes on
+            os.replace(kept, unit)
+            systemctl("daemon-reload")
+            systemctl("restart" if was_up else "stop", "noona.service")
+            print("noona: the release before this one is back" + (" and runs again" if was_up else ""), file=sys.stderr)
+        elif not switch.queue and unit.exists():  # the first installation: nothing stays that would try again for ever
+            subprocess.run(["systemctl", "--user", "disable", "--now", "noona.service"])
+            unit.unlink()
+            systemctl("daemon-reload")
         raise
     switch.finish()
 
@@ -233,6 +269,8 @@ def install(state_home, blackbox=False):
     move(state_home, target)  # a dashboard that is switched on goes on with this release
 
     print(f"Installed {target} -> {entry}\nState: {state_home}\nPrevious launcher: {backup}")
+    if not lingers():
+        print("The queue and its jobs end when you log out. To keep them: sudo loginctl enable-linger $USER")
     print("Use noona doctor and noona guide. Existing job services survive queue restarts.")
     if not (blackbox or recorder.exists()):
         print("The black box, which records the last minutes before a crash, is off: noona install --blackbox switches it on.")

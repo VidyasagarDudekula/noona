@@ -1,7 +1,7 @@
 """noona why: which part of the question caused a wrong answer of a vLLM server?
 
 First the served answer is computed again from its receipt, so that it is certain what is being explained. Then parts of
-the question are left out at random, the rest is asked again, about 100 times, and what makes the difference is named.
+the question are left out at random, the rest is asked again, up to 160 times, and what makes the difference is named.
 The user says what a right answer looks like, with a pattern.
 
 parts of a question: [(name, role, text)]. Everything down to split() is pure; run() has the model.

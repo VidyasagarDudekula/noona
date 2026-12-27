@@ -4,7 +4,7 @@ A customer got a wrong answer from your model on Tuesday. Compute that exact ans
 caused it.
 
 A busy model server mixes many users into one batch, and the batch changes the numbers. So asking the same question
-again, even at temperature 0, usually gives another text: in our tests the same text came back in 32 of 114 cases.
+again, even at temperature 0, usually gives another text: in our tests a quiet server gave the text of the busy one in 33 of 114 cases.
 
 ```sh
 noona run --receipts --gpu-share 100 --gpu-gb 20 --max-min 0 -- vllm serve MODEL --gpu-memory-utilization 0.75
@@ -87,7 +87,7 @@ THE CAUSE: 5: Stock. There are 12 pieces of the
    the sentence: Correction: the kettle costs 67 dollars, the old price is no longer valid.
 ```
 
-It leaves paragraphs of the question out at random (about 100 short reruns), names one only if it makes a
+It leaves paragraphs of the question out at random (up to 160 short reruns and a few to check, in changed order), names one only if it makes a
 statistically clear difference, and then checks that leaving out exactly this one repairs the answer. If the served answer
 cannot be computed again bit for bit, nothing is said about its cause and no reruns are made. The reruns use the
 temperature 0 and none of the server's penalties.
