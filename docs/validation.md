@@ -57,7 +57,7 @@ A rented RTX 3060, 12 GB, in a virtual machine with systemd. PyTorch 2.5.1, vLLM
 - All unit tests with the card visible, and the real systemd tests. Two faults were in the tests, none in the tool: a clean-up
   that PyTorch 2.5 does not survive, and `check` asking for 12 GB on a card with 11.3.
 
-Not tested: the change on the owner's own DGX Spark.
+Not tested in that run: the change on the owner's own DGX Spark. It was made there on 26 December: the history of 200 jobs and the pause came over.
 
 ## The whole tool in one piece, 24 and 25 December 2026
 
@@ -156,6 +156,5 @@ No end-to-end GPU workload or throughput comparison was run during deployment,
 because preserving existing training takes priority. Real job-service execution
 was validated with CPU-only workloads, and GPU telemetry was checked read-only.
 
-GitHub CI also passed the portable suite on Python 3.10, 3.12 and 3.13:
-[initial validation run](https://github.com/VidyasagarDudekula/noona/actions/runs/49608215587).
+GitHub CI also passed the portable suite on Python 3.10, 3.12 and 3.13.
 The four local systemd tests are intentionally skipped on hosted CI.

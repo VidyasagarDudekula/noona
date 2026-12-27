@@ -24,11 +24,11 @@ finished jobs. A reading the machine does not report is named as not reported, n
 **A job.** Its command, times, the memory it asked for and the most it used, what the card did meanwhile (use, energy, how long the power limit or
 heat held the clock back), what Noona found in it, and its output.
 
-| Before: 19 % busy, 149 pictures a second | After: 91 % busy, 799 pictures a second |
+| Before: 18 % busy, 149 pictures a second | After: 91 % busy, 799 pictures a second |
 | --- | --- |
 | ![a training that waits for its data](images/job-loader-slow.png) | ![the same training, its pictures prepared on the card](images/job-loader-fixed.png) |
 
-The same training twice. Nothing was added to the program: the queue ran it, the page shows what the card did meanwhile.
+The same training twice; for this example its loading was made slow on purpose the first time. Nothing was added to the program to see it: the queue ran it, the page shows what the card did meanwhile.
 
 **Found.** Every result of `duel`, `check`, `why` and the others, newest first, each with a picture of its own numbers and the full report.
 

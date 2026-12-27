@@ -253,3 +253,7 @@ The optional tests use tiny CPU-only services in temporary state directories,
 including timeout, log bounding and detached-descendant cleanup. They never access
 the GPU or modify production queue state. See [design](docs/design.md) for primary
 sources and scope, and [validation](docs/validation.md) for what was run where.
+
+## License
+
+[MIT](LICENSE)
