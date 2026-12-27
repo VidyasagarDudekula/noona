@@ -8,6 +8,12 @@ won't tell you it is fine when it is not.
 **Here for the bit-exact replay of vLLM answers?** It is [on its own page](docs/replay.md): how it works, 598 of 598 answers recomputed on three cards, what it
 costs, and where it fails. It is one of the questions Noona answers about the jobs in its queue.
 
+<a href="docs/replay.md"><img src="docs/images/replay.gif" width="480" alt="The same question to the same model at temperature 0, asked twice: one answer says a long and diverse history, the other a long and varied history. Noona computes the second one again, and every bit is the same."></a>
+
+Two real answers of Qwen2.5 1.5B at temperature 0, both on RTX 4090 cards with vLLM 0.9.2. The squares are the requests that shared each step: 16 on one
+server, 30 to 40 on the other. The servers were set to cut the work into batches differently (at most 16 requests and 256 words a step, against vLLM's
+defaults), and *diverse* became *varied*. Noona computed both answers again from their receipts, and every bit was the same.
+
 ![The dashboard: a model server holds the whole card and does nothing while other jobs wait, then four jobs take their turns](docs/images/dashboard.png)
 
 Fifteen real minutes on a rented RTX 3060, as `noona dashboard` shows them. Blue: a model server holds 11.6 GB and does nothing, while others wait. Then, in
