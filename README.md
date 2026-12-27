@@ -5,6 +5,9 @@ One GPU, many jobs, and answers about what really happened on it.
 *Noona* (누나) is what men and boys in Korea call an older sister: she makes everyone wait their turn, remembers what you said, and
 won't tell you it is fine when it is not.
 
+**Here for the bit-exact replay of vLLM answers?** It is [on its own page](docs/replay.md): how it works, 598 of 598 answers recomputed on three cards, what it
+costs, and where it fails. It is one of the questions Noona answers about the jobs in its queue.
+
 ![The dashboard: a model server holds the whole card and does nothing while other jobs wait, then four jobs take their turns](docs/images/dashboard.png)
 
 Fifteen real minutes on a rented RTX 3060, as `noona dashboard` shows them. Blue: a model server holds 11.6 GB and does nothing, while others wait. Then, in

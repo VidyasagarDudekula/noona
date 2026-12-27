@@ -9,7 +9,15 @@ machines with systemd. Numbers of single features stand on their own pages.
 
 Three independent reviews, reading only, and a second look at the repairs. Found and repaired: GPU commands copied from these pages were refused for want of a
 session name; behind some proxies the dashboard could be read without its key; a failed installation left a broken service; keys at the edge of a log
-piece were not masked; `run` did not say why it waits. These repairs ran in the unit tests only, not yet on a card.
+piece were not masked; `run` did not say why it waits.
+
+Then a rented RTX 3090, 24 GB, in a virtual machine that never had Noona. Driver 535, PyTorch 2.5.1, vLLM 0.9.2, Qwen 2.5 3B.
+
+- Fourteen checks of a first hour, among them every fault named above: all pass. An installation broken on purpose left nothing behind, and an update
+  broken on purpose gave way to the release before.
+- All 704 unit tests, with the real PyTorch and the card visible; the four with real systemd services too.
+- `tests/gpu/everything.py`: 21 of 21. 200 of 200 answers computed again, 16,484 of 16,484 word probabilities equal what the server told, the planted
+  sentence found. `jam` said 16,650 s, really 15,853 s. The quick attention won its duel 6.8 times.
 
 ## The dashboard, 26 December 2026
 
